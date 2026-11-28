@@ -126,15 +126,41 @@ function ocrLabels(tokens, osm) {
     if (t.score < 0.75) continue;
     const text = ordinalFix(t.text);
     if (!(isOrdinal(text) || text.replace(/[^\p{L}]/gu, "").length >= 3) || indexEntry(text)) continue;
-    const key = matchLabel(osm, text);
+    let name = text, key = matchLabel(osm, text), px = t.center;
+    // a name read together with the street's width beside it ("WINTER 799FEET WiBE)", Salem 1895):
+    // the name before it, placed at its own part of the box
+    if (!key) {
+      const head = headName(text);
+      if (head && (key = matchLabel(osm, head))) { name = head; px = alongToken(t, head.length / 2 / text.length); }
+    }
     if (!key) continue;
     if (BUILDING_WORDS.has(key) && (t.height ?? MIN_STREET_NAME_PX) < MIN_STREET_NAME_PX) continue;
-    out.push({ name: text, key, px: t.center, angle: t.angle, height: t.height, source: "ocr" });
+    out.push({ name, key, px, angle: t.angle, height: t.height, source: "ocr" });
   }
   return out;
 }
 
 const near = (a, b, r) => Math.hypot(a[0] - b[0], a[1] - b[1]) < r;
+
+/** the words before a street-width note read on with them ("WINTER 799FEET WiBE)" -> "WINTER",
+ *  "COURT (60 FEET WIDE)"), or null: only when the rest reads as a width (feet / ft / wide, as OCR
+ *  spells them), at least three letters, and something cut. (Cutting at any number also took index
+ *  cross-references, "PASSAIC N.J. 75-91-94", and doubled the false matches it added.) */
+const WIDTH_NOTE = /fe[e3]t|fect|\bft\b|w[il1][db]e/i;
+export function headName(text) {
+  const words = text.trim().split(/\s+/), cut = words.findIndex((w, i) => i > 0 && (/\d|\(/.test(w) || /^(feet|ft\.?|wide)\b/i.test(w)));
+  if (cut < 1 || !WIDTH_NOTE.test(words.slice(cut).join(" "))) return null;
+  const head = words.slice(0, cut).join(" ");
+  return head.replace(/[^\p{L}]/gu, "").length >= 3 ? head : null;
+}
+
+/** the point a fraction f along a token's text, from its start (quad: OCR order, text along the longer side) */
+function alongToken(t, f) {
+  const [a, b, c, d] = t.quad, mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+  const long = Math.hypot(b[0] - a[0], b[1] - a[1]) >= Math.hypot(c[0] - b[0], c[1] - b[1]);
+  const s = long ? mid(a, d) : mid(a, b), e = long ? mid(b, c) : mid(d, c);
+  return [s[0] + (e[0] - s[0]) * f, s[1] + (e[1] - s[1]) * f];
+}
 
 /** the whole sheet's labels plus tile-only ones (tall enough, not already read within 400 px),
  *  without stamp text and title lettering of the town's own name */

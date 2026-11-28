@@ -101,16 +101,23 @@ function edt(ink, W, H) {
 export async function prepareInk(img, width, onStep = () => {}) {
   const W = img.w, H = img.h, f = W / width, px = img.d;
   onStep("ink"); await nextTick();
-  const V = new Float32Array(W * H), S = new Uint8Array(W * H);
+  const V = new Float32Array(W * H), S = new Uint8Array(W * H), water = new Uint8Array(W * H);
   for (let i = 0, j = 0; i < W * H; i++, j += 4) {
     const r = px[j], g = px[j + 1], b = px[j + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b);
     V[i] = mx; S[i] = mx === 0 ? 0 : Math.round((255 * (mx - mn)) / mx);
+    // printed water: blue-green by hue, at least faintly coloured, not dark (on photographed tan
+    // paper the water is hue ~150 at saturation ~0.1, no more saturated than the paper)
+    if (S[i] >= 13 && mx >= 80 && mx !== mn) {
+      const h = mx === r ? ((g - b) / (mx - mn) + 6) % 6 : mx === g ? (b - r) / (mx - mn) + 2 : (r - g) / (mx - mn) + 4;
+      if (h * 60 >= 110 && h * 60 <= 230) water[i] = 1;
+    }
   }
   const bl = boxBlur(V, W, H, 31), ink = new Uint8Array(W * H);
   for (let i = 0; i < W * H; i++) ink[i] = V[i] < Math.round(bl[i]) - 25 || V[i] < 110 || S[i] > 70 ? 1 : 0;
   dropSpecks(ink, W, H, W / 3000);
   onStep("corridors"); await nextTick();
-  return { W, H, f, ink: morph(ink, W, H, 5, true), dt: edt(ink, W, H) };
+  // water widened ~6 px (a waterway's centre line inside its drawn channel, or at its edge)
+  return { W, H, f, ink: morph(ink, W, H, 5, true), dt: edt(ink, W, H), water: morph(water, W, H, 13, true) };
 }
 
 // Clears small ink marks: the dashed water-pipe lines Sanborn maps draw down the middle of
@@ -365,4 +372,47 @@ export function gridRotations(sheet, segsList) {
     if (s[t] >= 0.85 * best && s[t] >= s[(t + 89) % 90] && s[t] >= s[(t + 1) % 90]) peaks.push(t);
   peaks.sort((a, b) => s[b] - s[a]);
   return peaks.slice(0, 2).flatMap((t) => [0, 90, 180, 270].map((q) => ((t + q) * Math.PI) / 180));
+}
+
+// ---- water --------------------------------------------------------------------------------------
+// Modern waterways against the printed water: a position check (creeks rarely move; streets on a
+// grid line up a block off as well as anywhere). Turned a few degrees, a long creek still mostly
+// lands on its channel, so this says little about rotation (the grid check does).
+
+/** points every 3 m along the town's waterways (the payload's groups of kind "water") */
+export function waterPoints(groups) {
+  const out = [];
+  for (const g of Object.values(groups))
+    if (g.kind === "water")
+      for (let i = 0; i + 3 < g.segs.length; i += 4) {
+        const ax = g.segs[i], ay = g.segs[i + 1], bx = g.segs[i + 2], by = g.segs[i + 3];
+        const n = Math.max(1, Math.floor(Math.hypot(bx - ax, by - ay) / 3));
+        for (let k = 0; k <= n; k++) out.push(ax + ((bx - ax) * k) / n, ay + ((by - ay) * k) / n);
+      }
+  return new Float32Array(out);
+}
+
+const WATER_MIN_POINTS = 40;
+const WATER_SHIFTS = [[30, 0], [0, 30], [-30, 0], [0, -30], [60, 60], [-60, 60], [100, 0], [0, -100]];
+
+/** the share of waterway points inside the part landing on printed water at T, less the median
+ *  share at 30-100 m shifts; null when the part holds too few waterway points to say */
+export function waterContrast(sheet, wpts, T) {
+  if (!wpts || !wpts.length || !sheet.water) return null;
+  const share = (T) => {
+    const [s, th, tx, ty] = T, c = Math.cos(th), n = Math.sin(th), { W, H, f, mask, water } = sheet;
+    let tot = 0, hit = 0;
+    for (let i = 0; i < wpts.length; i += 2) {
+      const X = (wpts[i] - tx) / s, Y = (wpts[i + 1] - ty) / s;
+      const u = Math.round((c * X + n * Y) * f), v = Math.round((n * X - c * Y) * f);
+      if (u < 0 || v < 0 || u >= W || v >= H || !mask[v * W + u]) continue;
+      tot++;
+      if (water[v * W + u]) hit++;
+    }
+    return { tot, frac: tot ? hit / tot : 0 };
+  };
+  const at = share(T);
+  if (at.tot < WATER_MIN_POINTS) return null;
+  const shifted = WATER_SHIFTS.map(([dx, dy]) => share([T[0], T[1], T[2] + dx, T[3] + dy]).frac).sort((a, b) => a - b);
+  return +(at.frac - (shifted[3] + shifted[4]) / 2).toFixed(3);
 }

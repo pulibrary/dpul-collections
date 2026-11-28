@@ -8,6 +8,26 @@ const BASE = "/georeferencer/ocr/";
 ort.env.wasm.wasmPaths = BASE;
 ort.env.wasm.numThreads = 1; // no cross-origin isolation, so no wasm threads; the work is on the GPU
 
+// onnxruntime-web 1.22's WebGPU backend (JSEP) never destroys a released tensor buffer whose size
+// is one of its bucket sizes: it parks it on that size's free list for reuse, for the life of the
+// page (InferenceSession.release() leaves the lists alone), up to ~4 GB in all. Each new input
+// shape (a sheet's whole-page size and its turned copy, the angle classifier's batch) fills more
+// of them, so a volunteer's tab sat at ~3 GB of GPU memory. ORT destroys a released buffer whose
+// size is off its bucket list instead, so buffers of 8 MB and up report a size one byte over:
+// those are allocated per run and freed after it. Only ORT's free-list bookkeeping reads
+// GPUBuffer.size (lib/wasm/jsep/webgpu/gpu-data-manager.ts); the kernels and their results are
+// unchanged. Check this again when upgrading onnxruntime-web.
+const POOL_BELOW = 8 * 1024 * 1024;
+async function unpoolLargeBuffers() {
+  const device = await ort.env.webgpu.device;
+  const create = device.createBuffer;
+  device.createBuffer = function (desc) {
+    const b = create.call(this, desc);
+    if (b.size >= POOL_BELOW) Object.defineProperty(b, "size", { value: b.size + 1 });
+    return b;
+  };
+}
+
 let loading = null;
 export function loadOcr() {
   loading ||= (async () => {
@@ -18,6 +38,7 @@ export function loadOcr() {
       ort.InferenceSession.create(BASE + "rec.onnx", opts),
       fetch(BASE + "keys.json").then((r) => r.json()),
     ]);
+    await unpoolLargeBuffers();
     return { det, cls, rec, chars: ["blank", ...keys, " "] };
   })();
   return loading;
@@ -245,13 +266,18 @@ function crop(img, q) {
   return c.h / c.w >= 1.5 ? rot90(c) : c;
 }
 
+// in batches of 32: one batch of every crop on a page (up to ~650) took up to 1.1 GB of GPU
+// memory, and a crop's answer doesn't depend on the batch it's in
 async function classify(m, crops) {
-  if (!crops.length) return crops;
-  const TW = 192, TH = 48, t = new Float32Array(crops.length * 3 * TW * TH);
-  crops.forEach((c, b) => putTensor(t, b, resize(c, Math.min(TW, Math.ceil((TH * c.w) / c.h)), TH), TW, TH));
-  const out = await m.cls.run({ x: new ort.Tensor("float32", t, [crops.length, 3, TH, TW]) });
-  const p = out[m.cls.outputNames[0]].data;
-  return crops.map((c, i) => (p[2 * i + 1] > p[2 * i] && p[2 * i + 1] > 0.9 ? rot180(c) : c));
+  const TW = 192, TH = 48, B = 32, rot = [];
+  for (let b0 = 0; b0 < crops.length; b0 += B) {
+    const batch = crops.slice(b0, b0 + B), t = new Float32Array(batch.length * 3 * TW * TH);
+    batch.forEach((c, b) => putTensor(t, b, resize(c, Math.min(TW, Math.ceil((TH * c.w) / c.h)), TH), TW, TH));
+    const out = await m.cls.run({ x: new ort.Tensor("float32", t, [batch.length, 3, TH, TW]) });
+    const p = out[m.cls.outputNames[0]].data;
+    batch.forEach((c, i) => rot.push(p[2 * i + 1] > p[2 * i] && p[2 * i + 1] > 0.9 ? rot180(c) : c));
+  }
+  return rot;
 }
 
 async function recognise(m, crops) {
