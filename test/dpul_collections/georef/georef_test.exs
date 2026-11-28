@@ -37,6 +37,29 @@ defmodule DpulCollections.GeorefTest do
       assert Osm.normalize("Main Street North") == "main"
     end
 
+    test "a town's learned trailing words are stripped like a suffix" do
+      assert Osm.normalize("Maple Loop", ["loop"]) == "maple"
+      assert Osm.normalize("Oak Loop Northeast", ["loop"]) == "oak"
+      # a street named for the word keeps it
+      assert Osm.normalize("Loop Road", ["loop"]) == "loop"
+      assert Osm.normalize("Maple Loop") == "maple loop"
+    end
+
+    test "learns the trailing words a town's street names keep ending in" do
+      names =
+        for(n <- ~w(Ash Birch Cedar Dogwood Elm), do: "#{n} Loop") ++
+          for(n <- ~w(Fir Gum Holly), do: "#{n} Street") ++ ["Ivy Extension", "Juniper Path"]
+
+      # five of ten end in Loop; Extension and Path only once; Street is known
+      assert Osm.learned_affixes(names) == ["loop"]
+      # too few to learn from
+      assert Osm.learned_affixes(["A Loop", "B Loop"]) == []
+      # numbers and the hand lists' words aren't learned
+      assert Osm.learned_affixes(
+               for(i <- 1..6, do: "Route #{i}") ++ for(n <- 1..6, do: "#{n} Northeast")
+             ) == []
+    end
+
     test "drops the quadrants some cities add to every street (Salem, Oregon)" do
       assert Osm.normalize("Court Street Northeast") == "court"
       assert Osm.normalize("Commercial Street SE") == "commercial"

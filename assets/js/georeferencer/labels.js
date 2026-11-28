@@ -13,8 +13,9 @@ const ORDINALS = { first: "1st", second: "2nd", third: "3rd", fourth: "4th", fif
 const MIN_STREET_NAME_PX = 100;
 const MIN_TILE_NAME_PX = 78;
 
-/** Osm.normalize: "N. Delaware St." -> "delaware", "Second Avenue" -> "2nd" */
-export function normalize(name) {
+/** Osm.normalize: "N. Delaware St." -> "delaware", "Second Avenue" -> "2nd". affixes: the town's
+ *  learned trailing words (the payload's "affixes", Osm.learned_affixes), stripped like "Street" */
+export function normalize(name, affixes) {
   let words = name.toLowerCase()
     .replace(/['’]s\b/gu, "s")
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
@@ -24,7 +25,8 @@ export function normalize(name) {
     .map((w) => ORDINALS[w] || w)
     .map((w) => (["rr", "ry", "railway"].includes(w) ? "railroad" : ["cr", "crk"].includes(w) ? "creek" : w));
   const dropWhile = (ws, set) => { let i = 0; while (i < ws.length && set.has(ws[i])) i++; return ws.slice(i); };
-  const stripSuffix = (ws) => dropWhile(ws.slice().reverse(), SUFFIXES).reverse();
+  const suffixes = affixes && affixes.size ? new Set([...SUFFIXES, ...affixes]) : SUFFIXES;
+  const stripSuffix = (ws) => dropWhile(ws.slice().reverse(), suffixes).reverse();
   // a leading "the" is filler: "The Terrace" is Terrace, and a bare "THE" names nothing
   words = dropWhile(words, new Set(["the"]));
   const dropTrailing = (ws) => dropWhile(ws.slice().reverse(), DIRECTIONS).reverse();
@@ -53,10 +55,13 @@ function jaro(a, b) {
 }
 
 /** Osm.match_name: the gazetteer key best matching a name read off the map, or null */
-export function matchName(keys, keySet, name) {
-  const key = normalize(name);
+/** stop: words many towns' maps print (the town payload's fuzzy_stop, Collab.Vocabulary); they may
+ *  name a street only exactly (BRIDGE was matching Ridge, WATER Walter) */
+export function matchName(keys, keySet, name, stop, affixes) {
+  const key = normalize(name, affixes);
   if (!key) return null;
   if (keySet.has(key)) return key;
+  if (stop && stop.has(key)) return null;
   if (key.split(" ").every((w) => SUFFIXES.has(w))) return null;
   let best = null, bd = 0;
   for (const k of keys) {
@@ -77,10 +82,10 @@ const BUILDING_WORDS = new Set(("church school mill hall hotel depot station mar
 
 function matchLabel(osm, text) {
   if (isOrdinal(text) || /^[A-Z] (ST|AV|AVE|RD|PL)\.?$/.test(text)) {
-    const k = normalize(text);
+    const k = normalize(text, osm.affixes);
     return osm.keySet.has(k) ? k : null;
   }
-  return matchName(osm.keys, osm.keySet, text);
+  return matchName(osm.keys, osm.keySet, text, osm.stop, osm.affixes);
 }
 
 /** token from an OCR item (quad in image px) scaled by k and offset into canvas px (Ocr.to_tokens) */
@@ -170,7 +175,7 @@ export function dedupeTiles(tokens) {
 export const suffixOnly = (key) => key.split(" ").every((w) => SUFFIXES.has(w));
 
 /** the gazetteer the matcher needs, from the atlas OSM payload */
-export function gazetteer(groups) {
+export function gazetteer(groups, stop = [], affixes = []) {
   const keys = Object.keys(groups);
-  return { keys, keySet: new Set(keys) };
+  return { keys, keySet: new Set(keys), stop: new Set(stop), affixes: new Set(affixes) };
 }

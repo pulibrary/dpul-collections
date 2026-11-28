@@ -265,6 +265,10 @@ defmodule DpulCollections.Georef.CollabTest do
     assert payload["groups"]["high"]["segs"] == segs
     assert Enum.all?(segs, &is_float/1)
 
+    # the town's learned words and the map vocabulary (none in a test town with no jobs)
+    assert payload["affixes"] == []
+    assert payload["fuzzy_stop"] == []
+
     assert [[a, b, x, y] | _] = payload["crossings"]
     assert is_binary(a) and is_binary(b) and is_float(x) and is_float(y)
     assert Enum.any?(payload["crossings"], &("high" in &1))

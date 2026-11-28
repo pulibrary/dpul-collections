@@ -43,7 +43,25 @@ async function fetchImage(service, size, region = "full") {
   const u = `/georeferencer/image?service=${encodeURIComponent(service)}&size=${encodeURIComponent(size)}&region=${region}`;
   const r = await fetch(u);
   if (!r.ok) throw new Error(`image ${r.status}`);
-  return fromImage(await createImageBitmap(await r.blob()));
+  return brightenPaper(fromImage(await createImageBitmap(await r.blob())));
+}
+
+// Photographed scans (the Library of Congress's) have gray paper: its brightest quarter is about 160,
+// where Princeton's scans are 230+. Every fixed ink cut (the part splitter's < 140, the border's
+// < 90, the ink map's < 110) then reads a third of the sheet as ink, and the splitter carves blobs
+// along rivers and streets. Such an image is scaled (all channels alike, so saturation stays) to
+// bring its paper to Princeton's white. A white-paper scan is left as it is.
+const PAPER = 240, DIM_PAPER = 200;
+export function brightenPaper(img) {
+  const d = img.d, hist = new Uint32Array(256);
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4 * 7) { hist[(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) | 0]++; n++; }
+  let paper = 255;
+  for (let v = 0, c = 0; v < 256; v++) if ((c += hist[v]) >= 0.75 * n) { paper = v; break; }
+  if (paper >= DIM_PAPER || paper === 0) return img;
+  const k = PAPER / paper, out = new Uint8ClampedArray(d.length);
+  for (let i = 0; i < d.length; i += 4) { out[i] = d[i] * k; out[i + 1] = d[i + 1] * k; out[i + 2] = d[i + 2] * k; out[i + 3] = d[i + 3]; }
+  return { ...img, d: out };
 }
 
 /** the atlas's town, fetched once: name matcher, label targets, corridor points */
@@ -53,7 +71,7 @@ export function loadTown(url) {
     towns.set(url, fetch(url).then((r) => r.json()).then((o) => {
       const targets = {}, kinds = {};
       for (const [k, g] of Object.entries(o.groups)) { targets[k] = g.segs; kinds[k] = g.kind; }
-      return { gaz: gazetteer(o.groups), targets, kinds, pts: samplePoints(o.lines), lines: o.lines, crossings: o.crossings || [] };
+      return { gaz: gazetteer(o.groups, o.fuzzy_stop, o.affixes), stop: o.fuzzy_stop || [], affixes: o.affixes || [], targets, kinds, pts: samplePoints(o.lines), lines: o.lines, crossings: o.crossings || [] };
     }));
   return towns.get(url);
 }
@@ -117,7 +135,7 @@ function withAliases(town, renames) {
       const other = k1 === k ? k2 : k2 === k ? k1 : null;
       if (other && other !== a) crossings.push([...[a, other].sort(), x, y]);
     }
-  return { ...town, targets, kinds, crossings, gaz: gazetteer(targets) };
+  return { ...town, targets, kinds, crossings, gaz: gazetteer(targets, town.stop, town.affixes) };
 }
 
 // Georef.Renames.observe: street-name sized words on a fitted part, each with the modern street
@@ -128,7 +146,7 @@ function observeRenames(T, mask, tokens, town, exclude) {
   for (const t of tokens) {
     if (t.score < 0.8 || !(t.height >= 100) || t.angle == null || !pointInPoly(t.center[0], t.center[1], mask)) continue;
     if (t.text.replace(/[^\p{L}]/gu, "").length < 3 || /,|\.\./.test(t.text)) continue;
-    const key = matchName(town.gaz.keys, town.gaz.keySet, t.text) || normalize(t.text);
+    const key = matchName(town.gaz.keys, town.gaz.keySet, t.text, town.gaz.stop, town.gaz.affixes) || normalize(t.text, town.gaz.affixes);
     if (!key || suffixOnly(key) || exclude.includes(key)) continue;
     const w = fwd(T, t.center[0], t.center[1]), w2 = fwd(T, t.center[0] + 100 * Math.cos(t.angle), t.center[1] + 100 * Math.sin(t.angle));
     const dir = Math.atan2(w2[1] - w[1], w2[0] - w[0]);
@@ -147,7 +165,7 @@ function observeRenames(T, mask, tokens, town, exclude) {
   return out;
 }
 
-const OCR_VERSION = "ocr-v1";
+const OCR_VERSION = "ocr-v2"; // v2: dim-paper scans brightened first (brightenPaper)
 function idb() {
   return new Promise((resolve) => {
     try {

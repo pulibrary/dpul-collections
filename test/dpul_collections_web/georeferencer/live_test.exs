@@ -231,6 +231,26 @@ defmodule DpulCollectionsWeb.Georeferencer.LiveTest do
   end
 
   describe "the volunteer page" do
+    test "a page that lost its GPU hands its sheet back without using a try", %{conn: conn} do
+      {:ok, view, _} = live(conn, ~p"/georeferencer")
+      render_hook(view, "claim", %{"worker" => "tab-1"})
+      assert_reply(view, %{job: %{id: job_id}})
+      render_hook(view, "release", %{"worker" => "tab-1"})
+      assert_reply(view, %{ok: true})
+      assert %{status: "queued", attempts: 0} = Repo.get!(Job, job_id)
+    end
+
+    test "a review count that fails leaves the button as it was" do
+      socket = %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}, to_review: 3}}
+
+      assert {:noreply, %{assigns: %{to_review: 3}}} =
+               DpulCollectionsWeb.Georeferencer.QueueLive.handle_async(
+                 :to_review,
+                 {:exit, :killed},
+                 socket
+               )
+    end
+
     test "the browser's jobs: recent results, claim, complete and fail", %{conn: conn} do
       user = user_fixture()
       {:ok, view, _} = conn |> log_in_user(user) |> live(~p"/georeferencer")
@@ -416,6 +436,24 @@ defmodule DpulCollectionsWeb.Georeferencer.LiveTest do
       assert length(Review.items()) == 2
     end
 
+    test "the review count is shared: while fresh or being refreshed, the last count stands" do
+      Application.put_env(:dpul_collections, :review_count_ttl_ms, 60_000)
+
+      on_exit(fn ->
+        Application.put_env(:dpul_collections, :review_count_ttl_ms, 0)
+        :persistent_term.erase({Review, :count})
+      end)
+
+      :persistent_term.erase({Review, :count})
+      assert Review.count() == 0
+      finish_both()
+      # fresh: the count from a moment ago
+      assert Review.count() == 0
+      # another caller refreshing it
+      :persistent_term.put({Review, :count}, {7, 0, System.monotonic_time(:millisecond)})
+      assert Review.count() == 7
+    end
+
     test "the cached review list follows finished jobs" do
       Application.put_env(:dpul_collections, :review_cache, true)
 
@@ -428,6 +466,8 @@ defmodule DpulCollectionsWeb.Georeferencer.LiveTest do
       assert Review.items() == []
       assert [{@atlas_id, _, []}] = :ets.lookup(Review, @atlas_id)
       finish_both()
+      assert length(Review.items()) == 2
+      # unchanged since: from the cache
       assert length(Review.items()) == 2
     end
 

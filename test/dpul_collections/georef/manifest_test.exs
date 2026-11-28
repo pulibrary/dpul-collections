@@ -175,4 +175,57 @@ defmodule DpulCollections.Georef.ManifestTest do
              ] = m.canvases
     end
   end
+
+  describe "with_image_sizes/1" do
+    defp v2(services) do
+      %Manifest{
+        id: "m",
+        version: 2,
+        canvases:
+          for(
+            {s, i} <- Enum.with_index(services),
+            do: %Canvas{id: "c#{i}", width: 100, height: 120, service_id: s}
+          )
+      }
+    end
+
+    test "sizes each canvas from its image service, leaving one without a service" do
+      Req.Test.stub(DpulCollections.Georef, fn conn ->
+        Req.Test.json(conn, %{"width" => 6450, "height" => 7650})
+      end)
+
+      assert [%Canvas{width: 6450, height: 7650}, %Canvas{width: 100, height: 120}] =
+               Manifest.with_image_sizes(v2(["https://tile.loc.gov/image-services/iiif/a", nil])).canvases
+    end
+
+    test "tries again when the image server fails with a 5xx" do
+      {:ok, calls} = Agent.start_link(fn -> 0 end)
+
+      Req.Test.stub(DpulCollections.Georef, fn conn ->
+        case Agent.get_and_update(calls, &{&1, &1 + 1}) do
+          0 -> Plug.Conn.send_resp(conn, 525, "ssl handshake failed")
+          _ -> Req.Test.json(conn, %{"width" => 10, "height" => 20})
+        end
+      end)
+
+      assert [%Canvas{width: 10, height: 20}] =
+               Manifest.with_image_sizes(v2(["https://x/iiif/a"])).canvases
+
+      assert Agent.get(calls, & &1) == 2
+    end
+
+    test "gives up after a few tries, and at once on a 4xx" do
+      Req.Test.stub(DpulCollections.Georef, &Plug.Conn.send_resp(&1, 525, "down"))
+
+      assert_raise RuntimeError, "image info failed for https://x/iiif/a: HTTP 525", fn ->
+        Manifest.with_image_sizes(v2(["https://x/iiif/a"]))
+      end
+
+      Req.Test.stub(DpulCollections.Georef, &Plug.Conn.send_resp(&1, 404, "gone"))
+
+      assert_raise RuntimeError, "image info failed for https://x/iiif/b: HTTP 404", fn ->
+        Manifest.with_image_sizes(v2(["https://x/iiif/b"]))
+      end
+    end
+  end
 end

@@ -159,6 +159,28 @@ defmodule DpulCollections.Georef.OsmFixturesTest do
     assert Osm.pbf_path() == "/data/nj.osm.pbf"
   end
 
+  test "a town's own trailing words are learned and stripped from its keys" do
+    with_osm_fixtures(%{
+      "streets" =>
+        for {n, i} <- Enum.with_index(~w(Ash Birch Cedar Dogwood Elm)) do
+          line([[-75.0, 40.001 + i * 0.001], [-74.99, 40.001 + i * 0.001]], %{
+            "highway" => "residential",
+            "name" => "#{n} Loop"
+          })
+        end ++
+          [
+            line([[-74.997, 40.0], [-74.997, 40.01]], %{
+              "highway" => "residential",
+              "name" => "Fir Street"
+            })
+          ]
+    })
+
+    osm = Osm.load(@bbox)
+    assert osm.affixes == ["loop"]
+    assert Enum.sort(Map.keys(osm.groups)) == ~w(ash birch cedar dogwood elm fir)
+  end
+
   describe "other states' extracts" do
     setup do
       root = Path.join(System.tmp_dir!(), "georef-states-#{System.unique_integer([:positive])}")

@@ -28,31 +28,48 @@ defmodule DpulCollections.Georef.Manifest do
   quarter of the image), but every pixel coordinate here is the full image's.
   """
   def with_image_sizes(%__MODULE__{} = m) do
-    opts = Keyword.merge([receive_timeout: 60_000], DpulCollections.Georef.req_options())
+    opts =
+      Keyword.merge(
+        [receive_timeout: 60_000, decode_body: false],
+        DpulCollections.Georef.req_options()
+      )
 
-    canvases =
+    sized =
       m.canvases
       |> Task.async_stream(
         fn
           %Canvas{service_id: nil} = c ->
-            c
+            {:ok, c}
 
           c ->
-            case Req.get!(c.service_id <> "/info.json", opts) do
-              %{status: 200, body: body} ->
-                info = if is_binary(body), do: Jason.decode!(body), else: body
-                %{c | width: info["width"], height: info["height"]}
-
-              %{status: status} ->
-                raise "image info failed for #{c.service_id}: HTTP #{status}"
-            end
+            with {:ok, info} <- image_info(c.service_id, opts, 4),
+                 do: {:ok, %{c | width: info["width"], height: info["height"]}}
         end,
-        max_concurrency: 4,
-        timeout: 120_000
+        max_concurrency: 2,
+        timeout: 300_000
       )
-      |> Enum.map(fn {:ok, c} -> c end)
+      |> Enum.map(fn {:ok, result} -> result end)
 
-    %{m | canvases: canvases}
+    case Enum.find(sized, &match?({:error, _}, &1)) do
+      {:error, why} -> raise why
+      nil -> %{m | canvases: Enum.map(sized, fn {:ok, c} -> c end)}
+    end
+  end
+
+  # a big image server (the Library of Congress's, behind Cloudflare) fails now and then with
+  # 5xx codes Req doesn't retry (525): try again after a pause
+  defp image_info(service, opts, tries) do
+    case Req.get!(service <> "/info.json", opts) do
+      %{status: 200, body: body} ->
+        {:ok, Jason.decode!(body)}
+
+      %{status: status} when status >= 500 and tries > 1 ->
+        Process.sleep(DpulCollections.Georef.config(:retry_pause_ms, 2_000))
+        image_info(service, opts, tries - 1)
+
+      %{status: status} ->
+        {:error, "image info failed for #{service}: HTTP #{status}"}
+    end
   end
 
   # IIIF Presentation 2 (the Library of Congress's manifests): canvases under sequences,

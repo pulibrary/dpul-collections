@@ -14,7 +14,8 @@ defmodule DpulCollections.Georef.Osm do
   @name_tags ~w(name old_name alt_name official_name historic:name loc_name)
 
   # path: the clipped geojsonseq extract (helpers that need unnamed streets read it)
-  defstruct [:bbox, :projection, :path, features: [], groups: %{}, intersections: []]
+  # affixes: trailing words learned from the town's street names (learned_affixes/1)
+  defstruct [:bbox, :projection, :path, features: [], groups: %{}, intersections: [], affixes: []]
 
   def pbf_path,
     do: Georef.config(:osm_pbf, Path.join(Georef.cache_dir(), "new-jersey-latest.osm.pbf"))
@@ -94,6 +95,18 @@ defmodule DpulCollections.Georef.Osm do
       |> Stream.flat_map(&to_features(&1, projection))
       |> Enum.to_list()
 
+    # the town's own trailing words go the way of "Street" (Salem's "Northeast")
+    affixes =
+      streets
+      |> Enum.filter(&(&1.kind == :street))
+      |> Enum.flat_map(& &1.names)
+      |> learned_affixes()
+
+    streets =
+      if affixes == [],
+        do: streets,
+        else: Enum.map(streets, &%{&1 | keys: keys(&1.names, affixes)})
+
     # Named buildings (campuses, churches, mills): a printed building name
     # sitting in its surviving footprint places the sheet like a street name.
     # A street of the same name wins.
@@ -131,6 +144,7 @@ defmodule DpulCollections.Georef.Osm do
       bbox: bbox,
       projection: projection,
       path: path,
+      affixes: affixes,
       features: features,
       groups: groups,
       intersections:
@@ -397,7 +411,7 @@ defmodule DpulCollections.Georef.Osm do
         %{
           name: hd(names),
           names: names,
-          keys: names |> Enum.map(&normalize/1) |> Enum.reject(&(&1 == "")) |> Enum.uniq(),
+          keys: keys(names, []),
           kind: kind,
           segments: Enum.zip(xy, tl(xy))
         }
@@ -408,6 +422,9 @@ defmodule DpulCollections.Georef.Osm do
   end
 
   defp to_features(_, _), do: []
+
+  defp keys(names, affixes),
+    do: names |> Enum.map(&normalize(&1, affixes)) |> Enum.reject(&(&1 == "")) |> Enum.uniq()
 
   defp kind(%{"highway" => _}), do: :street
 
@@ -444,7 +461,7 @@ defmodule DpulCollections.Georef.Osm do
   "Second Avenue" -> "2nd". Rail/water names keep their generic words except
   "railroad"/"creek"-style suffix variants are unified.
   """
-  def normalize(name) do
+  def normalize(name, affixes \\ []) do
     words =
       name
       |> String.downcase()
@@ -460,7 +477,8 @@ defmodule DpulCollections.Georef.Osm do
         w -> w
       end)
 
-    strip_suffix = fn ws -> ws |> Enum.reverse() |> drop_while_in(@suffixes) |> Enum.reverse() end
+    suffixes = if affixes == [], do: @suffixes, else: @suffixes ++ affixes
+    strip_suffix = fn ws -> ws |> Enum.reverse() |> drop_while_in(suffixes) |> Enum.reverse() end
 
     # a leading "the" is filler: "The Terrace" is Terrace, and a bare "THE" read
     # off a sheet names nothing
@@ -482,6 +500,36 @@ defmodule DpulCollections.Georef.Osm do
     trimmed = if trimmed == [], do: strip_suffix.(drop_trailing.(words)), else: trimmed
     trimmed = if trimmed == [], do: Enum.take(drop_trailing.(words), 1), else: trimmed
     Enum.join(if(trimmed == [], do: words, else: trimmed), " ")
+  end
+
+  @doc """
+  The trailing words a town's own street names keep ending in that the hand
+  lists don't know: Salem's quadrants ("Court Street Northeast"), a "Loop" or
+  "Extension". A word that ends at least 2% of the names (and 5) is stripped
+  like "Street" for this town, on both sides (the browser gets them as
+  "affixes"). Abbreviations can't be learned this way (OpenStreetMap spells
+  words out; the maps print "ST."), so the hand lists stay.
+  """
+  def learned_affixes(names) do
+    lasts =
+      names
+      |> Enum.uniq()
+      |> Enum.map(
+        &(&1
+          |> String.downcase()
+          |> String.replace(~r/[^\p{L}\p{N}\s]/u, " ")
+          |> String.split()
+          |> List.last())
+      )
+      |> Enum.reject(&is_nil/1)
+
+    known = MapSet.new(@suffixes ++ @directions)
+
+    for {word, count} <- Enum.frequencies(lasts),
+        count >= 5 and count >= 0.02 * length(lasts),
+        not MapSet.member?(known, word),
+        not String.match?(word, ~r/\d/),
+        do: word
   end
 
   defp drop_while_in(words, set), do: Enum.drop_while(words, &(&1 in set))

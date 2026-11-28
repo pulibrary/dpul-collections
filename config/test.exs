@@ -136,7 +136,10 @@ config :dpul_collections,
 
 config :dpul_collections, DpulCollections.Georef,
   cache_dir: Path.join(System.tmp_dir!(), "dpul_georef_test_#{System.os_time()}"),
-  osmium: Path.expand("../test/support/georef/fake_osmium", __DIR__)
+  osmium: Path.expand("../test/support/georef/fake_osmium", __DIR__),
+  retry_pause_ms: 0,
+  # the map vocabulary is relearned on every use (tests change the jobs)
+  vocabulary_ttl_ms: 0
 
 config :phoenix_test,
   otp_app: :dpul_collections,

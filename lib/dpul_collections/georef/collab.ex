@@ -17,7 +17,7 @@ defmodule DpulCollections.Georef.Collab do
   import Ecto.Query
   alias DpulCollections.Repo
   alias DpulCollections.Georef.{Annotation, Geometry, Osm}
-  alias DpulCollections.Georef.Collab.{Atlas, Contribution, Queue, Review}
+  alias DpulCollections.Georef.Collab.{Atlas, Contribution, Queue, Review, Vocabulary}
 
   # OSM highway types drawn on the sheets
   @drawn ~w(residential primary secondary tertiary unclassified living_street trunk
@@ -173,7 +173,11 @@ defmodule DpulCollections.Georef.Collab do
                segs: g.segments |> Enum.flat_map(fn {{a, b}, {c, d}} -> [a, b, c, d] end) |> r1()
              }}
           end),
-        lines: lines(atlas)
+        lines: lines(atlas),
+        # the town's learned trailing words, stripped like "Street" (Osm.learned_affixes/1)
+        affixes: osm.affixes,
+        # words many towns' maps print: they may name a street only exactly (Collab.Vocabulary)
+        fuzzy_stop: Vocabulary.stop_words(List.first(atlas["exclude_keys"] || []))
       }
       |> Jason.encode!()
     end)
@@ -205,10 +209,12 @@ defmodule DpulCollections.Georef.Collab do
     end)
   end
 
-  # what the town's data depends on: its box, the renames learned so far, and
-  # the payload's format (bump @town_format when name matching changes)
+  # what the town's data depends on: its box, the renames learned so far, the map
+  # vocabulary (relearned hourly), and the payload's format (bump @town_format when
+  # name matching changes)
   @town_format 5
-  defp town_version(atlas), do: :erlang.phash2({@town_format, atlas["bbox"], atlas["renames"]})
+  defp town_version(atlas),
+    do: :erlang.phash2({@town_format, atlas["bbox"], atlas["renames"], Vocabulary.version()})
 
   @doc "The town's streets for the browser; the URL changes with the data, so browsers refetch."
   def osm_url(atlas),
