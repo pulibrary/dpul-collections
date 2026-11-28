@@ -17,15 +17,26 @@ ort.env.wasm.numThreads = 1; // no cross-origin isolation, so no wasm threads; t
 // those are allocated per run and freed after it. Only ORT's free-list bookkeeping reads
 // GPUBuffer.size (lib/wasm/jsep/webgpu/gpu-data-manager.ts); the kernels and their results are
 // unchanged. Check this again when upgrading onnxruntime-web.
+// Never at the cost of a sheet: the device can be missing when the sessions are made (it was in the
+// volunteers' workers, and every sheet failed), so this is tried again before each page until it
+// takes, and any trouble only leaves the pooling as it was.
 const POOL_BELOW = 8 * 1024 * 1024;
+let unpooled = false;
 async function unpoolLargeBuffers() {
-  const device = await ort.env.webgpu.device;
-  const create = device.createBuffer;
-  device.createBuffer = function (desc) {
-    const b = create.call(this, desc);
-    if (b.size >= POOL_BELOW) Object.defineProperty(b, "size", { value: b.size + 1 });
-    return b;
-  };
+  if (unpooled) return;
+  try {
+    const device = await ort.env.webgpu?.device;
+    if (!device || typeof device.createBuffer !== "function") return;
+    const create = device.createBuffer;
+    device.createBuffer = function (desc) {
+      const b = create.call(this, desc);
+      if (b.size >= POOL_BELOW) Object.defineProperty(b, "size", { value: b.size + 1 });
+      return b;
+    };
+    unpooled = true;
+  } catch (e) {
+    console.warn("ocr: GPU buffers left pooled:", e);
+  }
 }
 
 let loading = null;
@@ -342,6 +353,7 @@ function overlaps(a, b) {
 /** the page upright, then turned 90 degrees for vertical names (kept where upright missed
  *  them or read them worse). -> [{text, score, quad}] in the page's pixels */
 export async function readPage(img) {
+  await unpoolLargeBuffers();
   let items = await runOcr(img);
   const h = img.h;
   for (const it of await runOcr(rotateCW(img))) {

@@ -256,6 +256,19 @@ defmodule DpulCollections.Georef.CollabTest do
     "renames" => %{"table" => %{"high" => "market"}}
   }
 
+  test "the town cache rebuilds a stale entry and keeps only the towns used most lately" do
+    on_exit(fn -> for i <- 0..30, do: :ets.delete(Collab.Cache, {:test, i}) end)
+    for i <- 0..30, do: :ets.delete(Collab.Cache, {:test, i})
+    assert Collab.cached({:test, 0}, 1, fn -> "a" end) == "a"
+    assert Collab.cached({:test, 0}, 1, fn -> "b" end) == "a"
+    assert Collab.cached({:test, 0}, 2, fn -> "c" end) == "c"
+    for i <- 1..30, do: Collab.cached({:test, i}, 1, fn -> i end)
+    assert :ets.info(Collab.Cache, :size) <= 24
+    # the oldest went first
+    assert :ets.lookup(Collab.Cache, {:test, 0}) == []
+    assert [_] = :ets.lookup(Collab.Cache, {:test, 30})
+  end
+
   test "the town for the browser: named features with the learned renames, and the drawn lines" do
     payload = Jason.decode!(Collab.osm_payload(@palmyra))
     # fetched once per atlas

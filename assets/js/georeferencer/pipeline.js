@@ -5,7 +5,7 @@
 import { fromImage, readPage, loadOcr } from "./ocr";
 import { neatline, splitParts, loadCv } from "./sheetgeom";
 import { toToken, sheetLabels, tileStarts, cutByTileEdge, dedupeTiles, gazetteer, TILE, matchName, normalize, suffixOnly } from "./labels";
-import { prepareInk, partSheet, samplePoints, targetedLabels, pointInPoly, fwd, toAB, labelStatus, nearestSeg, LABEL_TOL } from "./engine";
+import { prepareInk, partSheet, samplePoints, waterPoints, targetedLabels, pointInPoly, fwd, toAB, labelStatus, nearestSeg, LABEL_TOL } from "./engine";
 import { gpuDevice, makeGpu } from "./gpu";
 import { findPlacement, distinctLabels, CONTRAST_OK } from "./search";
 
@@ -71,7 +71,7 @@ export function loadTown(url) {
     towns.set(url, fetch(url).then((r) => r.json()).then((o) => {
       const targets = {}, kinds = {};
       for (const [k, g] of Object.entries(o.groups)) { targets[k] = g.segs; kinds[k] = g.kind; }
-      return { gaz: gazetteer(o.groups, o.fuzzy_stop, o.affixes), stop: o.fuzzy_stop || [], affixes: o.affixes || [], targets, kinds, pts: samplePoints(o.lines), lines: o.lines, crossings: o.crossings || [] };
+      return { gaz: gazetteer(o.groups, o.fuzzy_stop, o.affixes), stop: o.fuzzy_stop || [], affixes: o.affixes || [], water: waterPoints(o.groups), targets, kinds, pts: samplePoints(o.lines), lines: o.lines, crossings: o.crossings || [] };
     }));
   return towns.get(url);
 }
@@ -276,7 +276,7 @@ export async function processCanvas(job, onStep = () => {}) {
         const needed = Math.max(3, Math.ceil(0.25 * partLabels.length));
         const gate = (r) => !r.error && r.hits >= needed && crossingStreets(r.T, labs) && scaleOk(r.T[0], ft, r.hits);
         const seedTs = junctionPlacements(partLabels.filter((l) => town.targets[l.key]), town.crossings, c.width, c.height, range);
-        let r = await findPlacement(gpu, sheet, labs, range, undefined, { seedTs, pts: town.pts, gate });
+        let r = await findPlacement(gpu, sheet, labs, range, undefined, { seedTs, pts: town.pts, water: town.water, gate });
         // the key-map exception: an overview under the sheet's scale statement
         if (!gate(r) && ft && labs.length >= 8) {
           const k = await findPlacement(gpu, sheet, labs, keyMapScale(ft), undefined, { seedTs: junctionPlacements(partLabels.filter((l) => town.targets[l.key]), town.crossings, c.width, c.height, keyMapScale(ft)) });
@@ -292,7 +292,7 @@ export async function processCanvas(job, onStep = () => {}) {
           const ok = gate(r) && (r.keyMap || (r.contrast >= CONTRAST_OK && !r.grid?.bad));
           Object.assign(res, {
             status: ok ? "ok" : "unsure", transform: toAB(r.T), label_hits: r.hits, needed, rival_hits: r.rivalHits,
-            contrast: r.contrast, grid: r.grid, turned: r.turned, slid: r.slid, voted: r.voted, preferred: r.preferred, corridor: r.corridor, scale_m_per_px: r.T[0], candidates: r.nCand, key_map: !!r.keyMap,
+            contrast: r.contrast, grid: r.grid, turned: r.turned, slid: r.slid, voted: r.voted, preferred: r.preferred, water: r.water, water_picked: r.waterPicked, corridor: r.corridor, scale_m_per_px: r.T[0], candidates: r.nCand, key_map: !!r.keyMap,
           });
           if (r.keyMap) res.mask = keyMapMask(r.T, labs, mask);
           onStep(`placed part ${p + 1} of ${parts.length}`, { fit: { part: p + 1, mask: res.mask, transform: res.transform, status: res.status, key_map: res.key_map } });

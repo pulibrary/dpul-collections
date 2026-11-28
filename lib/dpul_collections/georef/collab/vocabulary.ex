@@ -20,13 +20,19 @@ defmodule DpulCollections.Georef.Collab.Vocabulary do
   alias DpulCollections.Georef.Osm
   alias DpulCollections.Georef.Collab.{Atlas, Job}
 
+  # in ETS, not :persistent_term: relearned hourly, a large map would churn the VM's literal area
+  @table __MODULE__
+
+  @doc "Makes its table; the application starts the owner (see `DpulCollections.Application`)."
+  def init_cache, do: :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
+
   @min_towns 3
   @town_share 1 / 8
-  @key {__MODULE__, :towns_by_word}
 
   @doc "The words of other towns' maps for a town (its normalized name, the atlas's first exclude key)."
   def stop_words(town) do
-    {_, _, by_word} = towns_by_word()
+    fresh()
+    [{_, by_word}] = :ets.lookup(@table, :by_word)
 
     others =
       by_word |> Map.values() |> Enum.reduce(MapSet.new(), &MapSet.union/2) |> MapSet.delete(town)
@@ -39,20 +45,22 @@ defmodule DpulCollections.Georef.Collab.Vocabulary do
   end
 
   @doc "Changes when the vocabulary is relearned (the town payloads carry it)."
-  def version, do: elem(towns_by_word(), 1)
+  def version, do: elem(fresh(), 1)
 
-  # {learned at, its hash, %{word => towns that print it}}, relearned at most once per ttl
-  defp towns_by_word do
+  # {learned at, hash of what was learned}, relearned at most once per ttl; the words themselves
+  # (%{word => towns that print it}) under :by_word, read only when a town's list is built
+  defp fresh do
     now = System.monotonic_time(:millisecond)
     ttl = Georef.config(:vocabulary_ttl_ms, 3_600_000)
 
-    case :persistent_term.get(@key, nil) do
-      {at, _, _} = v when now - at < ttl ->
+    case :ets.lookup(@table, :meta) do
+      [{:meta, {at, _} = v}] when now - at < ttl ->
         v
 
       _ ->
         by_word = learn()
-        tap({now, :erlang.phash2(by_word), by_word}, &:persistent_term.put(@key, &1))
+        :ets.insert(@table, {:by_word, by_word})
+        tap({now, :erlang.phash2(by_word)}, &:ets.insert(@table, {:meta, &1}))
     end
   end
 

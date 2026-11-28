@@ -137,15 +137,14 @@ defmodule DpulCollections.Georef.Collab do
   defp r1(xs), do: Enum.map(xs, &Float.round(&1 * 1.0, 1))
 
   # the gazetteer the server run used, with the renames it learned
+  # (built once per payload build: Osm.load reads its extract from the disk cache)
   defp osm(atlas) do
-    cached({:osm, atlas["id"]}, town_version(atlas), fn ->
-      osm = atlas["bbox"] |> List.to_tuple() |> Osm.load()
+    osm = atlas["bbox"] |> List.to_tuple() |> Osm.load()
 
-      case atlas["renames"] do
-        %{"table" => t} when map_size(t) > 0 -> Osm.with_aliases(osm, t)
-        _ -> osm
-      end
-    end)
+    case atlas["renames"] do
+      %{"table" => t} when map_size(t) > 0 -> Osm.with_aliases(osm, t)
+      _ -> osm
+    end
   end
 
   @doc """
@@ -173,7 +172,7 @@ defmodule DpulCollections.Georef.Collab do
                segs: g.segments |> Enum.flat_map(fn {{a, b}, {c, d}} -> [a, b, c, d] end) |> r1()
              }}
           end),
-        lines: lines(atlas),
+        lines: lines(atlas, osm),
         # the town's learned trailing words, stripped like "Street" (Osm.learned_affixes/1)
         affixes: osm.affixes,
         # words many towns' maps print: they may name a street only exactly (Collab.Vocabulary)
@@ -184,29 +183,27 @@ defmodule DpulCollections.Georef.Collab do
   end
 
   # drawn streets (kind 1) and railways (kind 2) as [kind, x0, y0, x1, y1, ...] in metres
-  defp lines(atlas) do
-    cached({:lines, atlas["id"]}, town_version(atlas), fn ->
-      p = projection(atlas)
+  defp lines(atlas, osm) do
+    p = projection(atlas)
 
-      osm(atlas).path
-      |> File.stream!()
-      |> Stream.map(&Jason.decode!/1)
-      # the extract holds only LineStrings (Osm exports --geometry-types=linestring)
-      |> Stream.flat_map(fn
-        %{"geometry" => %{"type" => "LineString", "coordinates" => cs}, "properties" => pr} ->
-          kind =
-            cond do
-              pr["railway"] in @rails -> 2
-              pr["highway"] in @drawn -> 1
-              true -> nil
-            end
+    osm.path
+    |> File.stream!()
+    |> Stream.map(&Jason.decode!/1)
+    # the extract holds only LineStrings (Osm exports --geometry-types=linestring)
+    |> Stream.flat_map(fn
+      %{"geometry" => %{"type" => "LineString", "coordinates" => cs}, "properties" => pr} ->
+        kind =
+          cond do
+            pr["railway"] in @rails -> 2
+            pr["highway"] in @drawn -> 1
+            true -> nil
+          end
 
-          if kind,
-            do: [[kind | cs |> Enum.flat_map(&Tuple.to_list(Geometry.to_xy(p, &1))) |> r1()]],
-            else: []
-      end)
-      |> Enum.to_list()
+        if kind,
+          do: [[kind | cs |> Enum.flat_map(&Tuple.to_list(Geometry.to_xy(p, &1))) |> r1()]],
+          else: []
     end)
+    |> Enum.to_list()
   end
 
   # what the town's data depends on: its box, the renames learned so far, the map
@@ -220,13 +217,41 @@ defmodule DpulCollections.Georef.Collab do
   def osm_url(atlas),
     do: "/georeferencer/atlas/#{atlas["id"]}/osm.json?v=#{town_version(atlas)}"
 
-  # one entry per atlas and kind, rebuilt when its version changes
-  defp cached(key, version, fun) do
-    key = {__MODULE__, key}
+  # One payload per atlas, rebuilt when its version changes, in an ETS table: a payload is one
+  # binary, so a read shares it rather than copying it. (In :persistent_term, with the town structs
+  # and lines beside it, a day's towns filled the VM's 1 GB literal area and crashed the server.)
+  # The towns used least lately go past @cached_towns.
+  @cache __MODULE__.Cache
+  @cached_towns 24
 
-    case :persistent_term.get(key, nil) do
-      {^version, v} -> v
-      _ -> fun.() |> tap(&:persistent_term.put(key, {version, &1}))
+  @doc "Makes the cache table; the application starts its owner (see `DpulCollections.Application`)."
+  def init_cache, do: :ets.new(@cache, [:named_table, :public, :set, read_concurrency: true])
+
+  @doc false
+  # the value for key at version, built by fun when missing or stale (public for its test)
+  def cached(key, version, fun) do
+    now = System.monotonic_time()
+
+    case :ets.lookup(@cache, key) do
+      [{^key, ^version, v, _}] ->
+        :ets.update_element(@cache, key, {4, now})
+        v
+
+      _ ->
+        v = fun.()
+        :ets.insert(@cache, {key, version, v, now})
+        evict()
+        v
+    end
+  end
+
+  defp evict do
+    if :ets.info(@cache, :size) > @cached_towns do
+      {key, _} =
+        :ets.select(@cache, [{{:"$1", :_, :_, :"$2"}, [], [{{:"$1", :"$2"}}]}])
+        |> Enum.min_by(&elem(&1, 1))
+
+      :ets.delete(@cache, key)
     end
   end
 

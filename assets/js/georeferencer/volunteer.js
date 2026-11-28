@@ -80,6 +80,7 @@ export const GeorefVolunteer = {
       return;
     }
     this.lost = 0; // GPU losses in a row
+    this.failed = 0; // failed sheets in a row
     // WebGPU without an adapter (blocklisted driver, headless browser): take no sheets, or every
     // one claimed fails at once and uses up its tries
     navigator.gpu.requestAdapter().then((a) => {
@@ -177,7 +178,7 @@ export const GeorefVolunteer = {
     const after = () => { this.busy = false; this.next(); };
     if (!job) return after();
     if (result) {
-      this.lost = 0;
+      this.lost = 0; this.failed = 0;
       if (result.gpu) this.ui.gpu.textContent = `GPU: ${[result.gpu.vendor, result.gpu.architecture].filter(Boolean).join(" ")}`;
       this.ask("complete", { job_id: job.id, worker: this.workerId, result }, 60000, (reply) => {
         if (reply && reply.ok) this.current.clearLayers(); // the saved result arrives on the feed
@@ -203,7 +204,16 @@ export const GeorefVolunteer = {
       });
     } else {
       this.ui.step.textContent = `Failed: ${String(error).split("\n")[0]}`;
-      this.ask("fail", { job_id: job.id, worker: this.workerId, error: String(error) }, 20000, after);
+      // a fault in this page's code fails every sheet at once: stop after three in a row rather
+      // than run through the queue (a broken build failed 1,590 sheets in minutes)
+      this.failed++;
+      const stop = this.failed >= 3;
+      this.ask("fail", { job_id: job.id, worker: this.workerId, error: String(error) }, 20000, () => {
+        if (!stop) return after();
+        this.paused = true; this.busy = false; this.failed = 0;
+        this.ui.toggle.textContent = "Resume";
+        this.setState("Paused: the last three sheets failed here. Reload the page, or Resume to try again.", "bg-red-600");
+      });
     }
   },
 

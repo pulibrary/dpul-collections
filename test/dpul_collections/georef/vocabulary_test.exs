@@ -42,8 +42,8 @@ defmodule DpulCollections.Georef.VocabularyTest do
 
   test "relearned only after its time is up" do
     DpulCollections.GeorefFixtures.put_georef_config(vocabulary_ttl_ms: 60_000)
-    on_exit(fn -> :persistent_term.erase({Vocabulary, :towns_by_word}) end)
-    :persistent_term.erase({Vocabulary, :towns_by_word})
+    on_exit(fn -> :ets.delete(Vocabulary, :meta) end)
+    :ets.delete(Vocabulary, :meta)
     # THE reads as no name at all
     town("alpha", ["SHED", "THE"])
     v = Vocabulary.version()

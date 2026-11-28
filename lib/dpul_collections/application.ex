@@ -21,6 +21,18 @@ defmodule DpulCollections.Application do
           id: :georef_review_cache,
           start: {Agent, :start_link, [&DpulCollections.Georef.Collab.Review.init_cache/0]}
         },
+        # owns the georeferencer's town payload cache and map vocabulary
+        %{
+          id: :georef_collab_cache,
+          start:
+            {Agent, :start_link,
+             [
+               fn ->
+                 {DpulCollections.Georef.Collab.init_cache(),
+                  DpulCollections.Georef.Collab.Vocabulary.init_cache()}
+               end
+             ]}
+        },
         {Oban, Application.fetch_env!(:dpul_collections, Oban)},
         # Start a worker by calling: DpulCollections.Worker.start_link(arg)
         # {DpulCollections.Worker, arg},

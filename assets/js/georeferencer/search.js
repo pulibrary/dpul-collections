@@ -3,7 +3,7 @@
 // those streets (5 m apart), gives a placement; the GPU counts how many of all the labels then
 // land on their own streets. The best few are snapped (labels least squares) and ranked by
 // label hits, then by the street-corridor score.
-import { fwd, snap, labelStatus, sampleKey, gridCheck, gridRotations, nearestSeg, LABEL_TOL } from "./engine";
+import { fwd, snap, labelStatus, sampleKey, gridCheck, gridRotations, waterContrast, nearestSeg, LABEL_TOL } from "./engine";
 
 /** corridor contrast at which the printed streets count as lined up (the pipeline's ok check) */
 export const CONTRAST_OK = 0.15;
@@ -148,7 +148,14 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
   // 580 m away; four names all on parallel streets outranked four that cross, Salem sheet 3.)
   const passes = (c) => !opts.gate || opts.gate(c);
   const lines = (c) => c.contrast >= CONTRAST_OK && !c.grid?.bad && passes(c);
-  const byPick = (a, b) => lines(b) - lines(a) || byRank(a, b);
+  // water (engine.waterContrast): between two placements that both pass, a decisive difference in
+  // how the modern waterways land on the printed water decides. Checked against moving right fits a
+  // block: Salem 1895 46 right to 0 wrong at this margin, New Jersey 15 to 2 (waterways that moved),
+  // so only between placements that pass everything else, and only when decisive.
+  const waterSays = (a, b) =>
+    lines(a) && lines(b) && a.water != null && b.water != null && Math.abs(a.water - b.water) > WATER_DECISIVE ? b.water - a.water : 0;
+  const byPickDry = (a, b) => lines(b) - lines(a) || byRank(a, b);
+  const byPick = (a, b) => lines(b) - lines(a) || waterSays(a, b) || byRank(a, b);
   pool.sort(byRank);
   // refine the top three, plus the best two that could be accepted already
   const tops = [...pool.slice(0, 3), ...pool.slice(3).filter((c) => c.contrast >= CONTRAST_OK && passes(c)).slice(0, 2)];
@@ -171,6 +178,7 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
     r.whits = whits(r.T);
     r.contrast = await contrast(gpu, sheet, r.T);
     r.grid = gridOf(r.T);
+    r.water = opts.water ? waterContrast(sheet, opts.water, r.T) : null;
     refined.push(r);
   };
   for (const c of tops) await refine(c);
@@ -223,7 +231,7 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
     for (const c of voted) await refine(c);
   }
   // (for attribution: the plain ranking's choice, before the pick's preference)
-  const byRankWin = refined.slice().sort(byRank)[0];
+  const byRankWin = refined.slice().sort(byRank)[0], dryWin = refined.slice().sort(byPickDry)[0];
   refined.sort(byPick);
   const win = refined[0];
   const rival = snapped.find((c) => Math.hypot(win.w[0] - c.w[0], win.w[1] - c.w[1]) > 60);
@@ -238,6 +246,9 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
     slid: !!win.slid,
     voted: !!win.voted,
     preferred: win !== byRankWin,
+    water: win.water,
+    // water changed the pick (for checking every such case)
+    waterPicked: win !== dryWin,
     corridor: [win.good, win.bad],
     labels: all.length,
     nCand,
@@ -248,6 +259,7 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
   };
 }
 
+const WATER_DECISIVE = 0.15;
 const VOTE_BIN = 6; // m
 export function gridVote(sheet, labs, range, cu, cv, hitsOf, passes) {
   const keys = [...new Set(labs.map((l) => l.key))].slice(0, 30);
