@@ -3,7 +3,7 @@
 // those streets (5 m apart), gives a placement; the GPU counts how many of all the labels then
 // land on their own streets. The best few are snapped (labels least squares) and ranked by
 // label hits, then by the street-corridor score.
-import { fwd, snap, labelStatus, sampleKey, gridCheck, nearestSeg, LABEL_TOL } from "./engine";
+import { fwd, snap, labelStatus, sampleKey, gridCheck, gridRotations, nearestSeg, LABEL_TOL } from "./engine";
 
 /** corridor contrast at which the printed streets count as lined up (the pipeline's ok check) */
 export const CONTRAST_OK = 0.15;
@@ -212,6 +212,16 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
     if (slid.length) onStep("sliding along the streets");
     for (const c of slid) await refine(c);
   }
+  // the grid vote: still nothing acceptable, so the labels' look-alike placements (the same names
+  // lined up elsewhere in town) crowded out the true one. The printed grid fixes the rotation up to
+  // right angles (engine.gridRotations), leaving scale and position: each label votes for the
+  // positions that put it on its street, and the positions most streets agree on are tried
+  // (Salem 1895 sheet 11: found at -17 deg, Court, State, Front and Commercial on their streets).
+  if (!refined.some(lines)) {
+    const voted = gridVote(sheet, all, range, cu, cv, hitsOf, passes);
+    if (voted.length) onStep("voting at the grid's angle");
+    for (const c of voted) await refine(c);
+  }
   // (for attribution: the plain ranking's choice, before the pick's preference)
   const byRankWin = refined.slice().sort(byRank)[0];
   refined.sort(byPick);
@@ -226,6 +236,7 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
     // how the winner was found: turned onto the grid; preferred over the plain ranking's choice
     turned: !!win.turned,
     slid: !!win.slid,
+    voted: !!win.voted,
     preferred: win !== byRankWin,
     corridor: [win.good, win.bad],
     labels: all.length,
@@ -235,6 +246,56 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
     ms: Math.round(performance.now() - t0),
 
   };
+}
+
+const VOTE_BIN = 6; // m
+export function gridVote(sheet, labs, range, cu, cv, hitsOf, passes) {
+  const keys = [...new Set(labs.map((l) => l.key))].slice(0, 30);
+  const bit = new Map(keys.map((k, i) => [k, 1 << i]));
+  const samp = new Map(keys.map((k) => [k, sampleKey(labs.find((l) => l.key === k).segs, 4)]));
+  // a map's grid can sit a few degrees off today's (Salem 1895 sheet 11: 3): either side too
+  const thetas = gridRotations(sheet, keys.map((k) => labs.find((l) => l.key === k).segs))
+    .flatMap((t) => [0, -2, 2, -4, 4].map((d) => t + (d * Math.PI) / 180));
+  // the atlas's usual scales and a little either side, else every 3 % across the range
+  let scales = (range.usual || []).flatMap((u) => [0.97, 1, 1.03].map((f) => u * f));
+  scales = scales.filter((x) => x >= range.smin * 0.95 && x <= range.smax * 1.05);
+  if (!scales.length) for (let x = range.smin; x <= range.smax; x *= 1.03) scales.push(x);
+  const popcount = (m) => { let n = 0; while (m) { m &= m - 1; n++; } return n; };
+  const found = [];
+  for (const th of thetas)
+    for (const s of scales) {
+      const votes = new Map();
+      for (const l of labs) {
+        const b = bit.get(l.key);
+        if (!b) continue;
+        const [x0, y0] = fwd([s, th, 0, 0], l.u, l.v), P = samp.get(l.key);
+        for (let i = 0; i < P.length; i += 2) {
+          const k = Math.round((P[i] - x0) / VOTE_BIN) * 100003 + Math.round((P[i + 1] - y0) / VOTE_BIN);
+          votes.set(k, (votes.get(k) || 0) | b);
+        }
+      }
+      let top = 0;
+      for (const m of votes.values()) top = Math.max(top, popcount(m));
+      if (top < 3) continue;
+      for (const [k, m] of votes) {
+        if (popcount(m) < top - 1) continue;
+        const by = ((k % 100003) + 100003 + 50001) % 100003 - 50001, bx = Math.round((k - by) / 100003);
+        const T = [s, th, bx * VOTE_BIN, by * VOTE_BIN], cand = { T, hits: hitsOf(T) };
+        if (passes(cand)) found.push(cand);
+      }
+    }
+  found.sort((a, b) => b.hits - a.hits);
+  const out = [];
+  for (const c of found) {
+    const w = fwd(c.T, cu, cv);
+    // distinct by place and by angle (labels in a cross fit about as well turned about their
+    // centre: the corridors and the grid tell those apart, after refining)
+    const turn = (a, b) => Math.abs(((((a - b) * 180) / Math.PI + 540) % 360) - 180);
+    if (out.some((o) => Math.hypot(o.w[0] - w[0], o.w[1] - w[1]) < 30 && turn(o.T[1], c.T[1]) < 3)) continue;
+    out.push({ ...c, w, good: -Infinity, bad: 0, voted: true });
+    if (out.length >= 8) break;
+  }
+  return out;
 }
 
 // Dense search around a placement (+-40 m, +-3 deg, +-1 % scale), keeping every street name that

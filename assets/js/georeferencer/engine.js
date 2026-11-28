@@ -280,9 +280,10 @@ export function pointInPoly(x, y, poly) {
 // grid looks the same turned a right angle). A right fit turns the one onto the other; names alone
 // can't tell (a cross of labels turns about its centre with every label staying on its street).
 // Checked on hand-labelled fits (both grids clear, peak >= 3): the wrong ones are a median 26 deg off,
-// the right ones 1.3; the gate (> 8 deg off and under 0.3 of the best agreement) failed 27 of 35
-// wrong fits and 3 of 92 good ones (irregular towns), and most right fits turned 10-20 deg.
-const GRID_PEAK = 3, GRID_DELTA = 8, GRID_FIT = 0.3;
+// the right ones 1.3; the gate (> 5 deg off and under 0.3 of the best agreement) failed 28 of 35
+// wrong fits and 5 of 92 good ones (irregular towns), and most right fits turned 10-20 deg. (At > 8
+// deg a Salem 1895 sheet 7.7 deg off, agreement 0.04, was accepted: a sharp grid is far off at 8.)
+const GRID_PEAK = 3, GRID_DELTA = 5, GRID_FIT = 0.3;
 
 function smooth90(h) {
   const o = new Float64Array(90), k = [1, 4, 6, 4, 1];
@@ -339,4 +340,29 @@ export function gridCheck(sheet, pts, T) {
   const delta = ((((th - best + 45) % 90) + 90) % 90) - 45;
   const peak = s[best] / (mean || 1), fit = s[Math.round(th) % 90] / (s[best] || 1);
   return { delta: +delta.toFixed(1), peak: +peak.toFixed(2), fit: +fit.toFixed(3), bad: peak >= GRID_PEAK && Math.abs(delta) > GRID_DELTA && fit < GRID_FIT };
+}
+
+/** The rotations (radians) that turn the printed grid onto the modern streets these labels name
+ *  (segsList: their segments), strongest first: the agreement's peaks within 85% of the best,
+ *  each with its three right-angle turns. Known before any placement: the search's fallback. */
+export function gridRotations(sheet, segsList) {
+  const P = printedDirections(sheet), h = new Float64Array(90);
+  for (const segs of segsList)
+    for (let i = 0; i + 3 < segs.length; i += 4) {
+      const dx = segs[i + 2] - segs[i], dy = segs[i + 3] - segs[i + 1], L = Math.hypot(dx, dy);
+      if (L) h[Math.floor((((Math.atan2(dy, dx) * 180) / Math.PI) % 90 + 90) % 90) % 90] += L;
+    }
+  const M = smooth90(h), nP = Math.hypot(...P), nM = Math.hypot(...M);
+  if (!nP || !nM) return [];
+  const s = new Float64Array(90);
+  for (let t = 0; t < 90; t++) {
+    let a = 0;
+    for (let b = 0; b < 90; b++) a += P[b] * M[(((t - b) % 90) + 90) % 90];
+    s[t] = a / (nP * nM);
+  }
+  const best = Math.max(...s), peaks = [];
+  for (let t = 0; t < 90; t++)
+    if (s[t] >= 0.85 * best && s[t] >= s[(t + 89) % 90] && s[t] >= s[(t + 1) % 90]) peaks.push(t);
+  peaks.sort((a, b) => s[b] - s[a]);
+  return peaks.slice(0, 2).flatMap((t) => [0, 90, 180, 270].map((q) => ((t + q) * Math.PI) / 180));
 }

@@ -292,7 +292,7 @@ export async function processCanvas(job, onStep = () => {}) {
           const ok = gate(r) && (r.keyMap || (r.contrast >= CONTRAST_OK && !r.grid?.bad));
           Object.assign(res, {
             status: ok ? "ok" : "unsure", transform: toAB(r.T), label_hits: r.hits, needed, rival_hits: r.rivalHits,
-            contrast: r.contrast, grid: r.grid, turned: r.turned, slid: r.slid, preferred: r.preferred, corridor: r.corridor, scale_m_per_px: r.T[0], candidates: r.nCand, key_map: !!r.keyMap,
+            contrast: r.contrast, grid: r.grid, turned: r.turned, slid: r.slid, voted: r.voted, preferred: r.preferred, corridor: r.corridor, scale_m_per_px: r.T[0], candidates: r.nCand, key_map: !!r.keyMap,
           });
           if (r.keyMap) res.mask = keyMapMask(r.T, labs, mask);
           onStep(`placed part ${p + 1} of ${parts.length}`, { fit: { part: p + 1, mask: res.mask, transform: res.transform, status: res.status, key_map: res.key_map } });
