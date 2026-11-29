@@ -8,8 +8,11 @@ defmodule DpulCollections.Georef.Osm do
   at query time.
   """
 
+  require Logger
   alias DpulCollections.Georef
   alias DpulCollections.Georef.Geometry
+
+  @extract_url "https://download.geofabrik.de/north-america/us/{state}-latest.osm.pbf"
 
   @name_tags ~w(name old_name alt_name official_name historic:name loc_name)
 
@@ -33,13 +36,88 @@ defmodule DpulCollections.Georef.Osm do
     |> Enum.map(&{&1 |> Path.basename("-latest.osm.pbf") |> String.replace("-", " "), &1})
   end
 
-  @doc "The extract for an atlas whose title names a state (\"…, Marion County, Oregon\"); else the default."
-  def pbf_for_title(title) do
+  @states ~w(alabama alaska arizona arkansas california colorado connecticut delaware florida
+             georgia hawaii idaho illinois indiana iowa kansas kentucky louisiana maine maryland
+             massachusetts michigan minnesota mississippi missouri montana nebraska nevada
+             new-hampshire new-jersey new-mexico new-york north-carolina north-dakota ohio oklahoma
+             oregon pennsylvania rhode-island south-carolina south-dakota tennessee texas utah
+             vermont virginia washington west-virginia wisconsin wyoming district-of-columbia)
+
+  @doc """
+  The US state a title names, as its Geofabrik name ("new-york"), or nil. The
+  state comes last in a title, so the match ending furthest along wins, and of
+  two ending together the longer ("West Virginia" over "Virginia";
+  "Washington, District of Columbia" is the district).
+  """
+  def state_in_title(title) do
     t = " " <> normalize(to_string(title)) <> " "
 
-    Enum.find_value(other_extracts(), pbf_path(), fn {state, path} ->
-      if String.contains?(t, " " <> normalize(state) <> " "), do: path
+    @states
+    |> Enum.flat_map(fn s ->
+      needle = " " <> String.replace(s, "-", " ") <> " "
+
+      case :binary.matches(t, needle) do
+        [] -> []
+        ms -> [{s, ms |> Enum.map(fn {at, len} -> at + len end) |> Enum.max(), byte_size(needle)}]
+      end
     end)
+    |> Enum.max_by(fn {_, ends, len} -> {ends, len} end, fn -> nil end)
+    |> case do
+      {s, _, _} -> s
+      nil -> nil
+    end
+  end
+
+  defp state_path(state), do: Path.join(Georef.cache_dir(), "#{state}-latest.osm.pbf")
+
+  @doc """
+  The extract for an atlas whose title names a state (\"…, Marion County, Oregon\"),
+  on disk or not (`ensure_extract/1` downloads it); the default when it names none.
+  """
+  def pbf_for_title(title) do
+    case state_in_title(title) do
+      nil -> pbf_path()
+      state -> if default_state?(state), do: pbf_path(), else: state_path(state)
+    end
+  end
+
+  defp default_state?(state), do: Path.basename(pbf_path()) == "#{state}-latest.osm.pbf"
+
+  @doc """
+  Make sure the extract for a title's state is on disk, downloading it from
+  Geofabrik (`:extract_url`) if not: a few hundred MB, once per state. Returns its path.
+  (Before this, a title naming a state with no extract was searched in the
+  default state's streets.)
+  """
+  def ensure_extract(title) do
+    path = pbf_for_title(title)
+
+    # the default extract is set up by hand (`:osm_pbf`), never fetched
+    if path != pbf_path() and not File.exists?(path) do
+      state = state_in_title(title)
+      url = String.replace(Georef.config(:extract_url, @extract_url), "{state}", state)
+      File.mkdir_p!(Path.dirname(path))
+      # write-then-rename: a half-downloaded extract must never look whole
+      tmp = "#{path}.#{System.unique_integer([:positive])}.tmp"
+      Logger.info("georef: downloading the #{state} OpenStreetMap extract from #{url}")
+
+      opts =
+        Keyword.merge(
+          [into: File.stream!(tmp), receive_timeout: 600_000, retry: :transient],
+          Georef.req_options()
+        )
+
+      case Req.get!(url, opts) do
+        %{status: 200} ->
+          File.rename!(tmp, path)
+
+        %{status: status} ->
+          File.rm(tmp)
+          raise "no OpenStreetMap extract for #{state} at #{url} (HTTP #{status})"
+      end
+    end
+
+    path
   end
 
   @doc "The extract covering a bbox's centre: another state's if one does, else the default."

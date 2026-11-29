@@ -3,6 +3,7 @@ defmodule DpulCollections.Georef.OsmFixturesTest do
   use ExUnit.Case, async: false
 
   import DpulCollections.GeorefFixtures
+  import ExUnit.CaptureLog
 
   alias DpulCollections.Georef
   alias DpulCollections.Georef.Osm
@@ -216,6 +217,67 @@ defmodule DpulCollections.Georef.OsmFixturesTest do
 
       assert Osm.pbf_for_title("Insurance maps of Salem, New Jersey") == Osm.pbf_path()
       assert Osm.pbf_for_title(nil) == Osm.pbf_path()
+    end
+
+    test "a title's state, the last named and the longest" do
+      assert Osm.state_in_title(
+               "Sanborn Fire Insurance Map from New Orleans, Orleans Parish, Louisiana."
+             ) ==
+               "louisiana"
+
+      assert Osm.state_in_title("Insurance maps of Wheeling, West Virginia") == "west-virginia"
+
+      assert Osm.state_in_title("Sanborn map from Washington, District of Columbia") ==
+               "district-of-columbia"
+
+      assert Osm.state_in_title("Insurance maps of Kansas City, Missouri") == "missouri"
+      assert Osm.state_in_title("Atlantic City : skeleton") == nil
+      assert Osm.state_in_title(nil) == nil
+    end
+
+    test "a title naming a state with no extract on disk is that state's, not the default's",
+         %{root: root} do
+      assert Osm.pbf_for_title("Sanborn Fire Insurance Map from New Orleans, Louisiana.") ==
+               Path.join(root, "louisiana-latest.osm.pbf")
+    end
+
+    test "a missing state extract is downloaded once", %{root: root} do
+      put_georef_config(extract_url: "https://extracts.example/{state}.pbf")
+      test_pid = self()
+
+      Req.Test.stub(DpulCollections.Georef, fn conn ->
+        send(test_pid, {:fetched, conn.request_path})
+        Plug.Conn.send_resp(conn, 200, "pbf bytes")
+      end)
+
+      title = "Sanborn Fire Insurance Map from New Orleans, Louisiana."
+      path = Path.join(root, "louisiana-latest.osm.pbf")
+
+      capture_log(fn -> assert Osm.ensure_extract(title) == path end)
+      assert_received {:fetched, "/louisiana.pbf"}
+      assert File.read!(path) == "pbf bytes"
+
+      assert Osm.ensure_extract(title) == path
+      refute_received {:fetched, _}
+
+      # the default and states on disk are never fetched
+      assert Osm.ensure_extract("Insurance maps of Salem, Marion County, Oregon") ==
+               Path.join(root, "oregon-latest.osm.pbf")
+
+      assert Osm.ensure_extract("Atlantic City : skeleton") == Osm.pbf_path()
+      refute_received {:fetched, _}
+    end
+
+    test "a state with no extract to download says so", %{root: root} do
+      Req.Test.stub(DpulCollections.Georef, &Plug.Conn.send_resp(&1, 404, "nope"))
+
+      capture_log(fn ->
+        assert_raise RuntimeError, ~r/no OpenStreetMap extract for louisiana .*HTTP 404/, fn ->
+          Osm.ensure_extract("Sanborn map from New Orleans, Louisiana")
+        end
+      end)
+
+      assert Path.wildcard(Path.join(root, "louisiana*")) == []
     end
 
     test "the extract whose header box holds the bbox's centre", %{root: root} do

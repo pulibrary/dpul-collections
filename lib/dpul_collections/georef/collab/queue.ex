@@ -23,16 +23,46 @@ defmodule DpulCollections.Georef.Collab.Queue do
   defp broadcast(msg), do: Phoenix.PubSub.broadcast(DpulCollections.PubSub, @topic, msg)
 
   @doc "Queue every canvas of an atlas (idempotent per atlas and canvas)."
-  def enqueue(manifest_url) when is_binary(manifest_url),
-    do: manifest_url |> Manifest.fetch() |> enqueue()
+  def enqueue(source), do: source |> prepare() |> enqueue_prepared()
 
-  # an already parsed manifest (e.g. one saved by hand from a site that refuses scripts)
-  def enqueue(%Manifest{} = manifest) do
+  @doc """
+  Everything about an atlas short of queueing it, for a person to check first:
+  `%{manifest, bbox, town, state, streets}`. `source` is a manifest URL or an
+  already parsed manifest (e.g. one saved by hand from a site that refuses
+  scripts). The title's state's OpenStreetMap extract is downloaded if it isn't
+  on disk. `streets` counts the named streets in the search box: none means the
+  box is in the wrong place.
+  """
+  def prepare(manifest_url) when is_binary(manifest_url),
+    do: manifest_url |> Manifest.fetch() |> prepare()
+
+  def prepare(%Manifest{} = manifest) do
     # a Presentation 2 canvas can be a reduced copy's size; pixels here are the full image's
     manifest = if manifest.version == 2, do: Manifest.with_image_sizes(manifest), else: manifest
-    bbox = Georef.search_bbox(manifest)
-    # prepare the town's street extract now, so the first volunteer doesn't wait on it
-    Osm.load(bbox)
+    Osm.ensure_extract(manifest.label)
+
+    look(
+      %{
+        manifest: manifest,
+        town: Georef.place_name(manifest),
+        state: Osm.state_in_title(manifest.label)
+      },
+      Georef.search_bbox(manifest)
+    )
+  end
+
+  @doc "A prepared atlas with its search box grown by half on every side (a city bigger than the box)."
+  def widen(%{bbox: {a, b, c, d}} = prepared) do
+    {dx, dy} = {(c - a) / 2, (d - b) / 2}
+    look(prepared, {a - dx, b - dy, c + dx, d + dy})
+  end
+
+  # the town's street extract is cut now, so the first volunteer doesn't wait on it
+  defp look(prepared, bbox),
+    do: Map.merge(prepared, %{bbox: bbox, streets: map_size(Osm.load(bbox).groups)})
+
+  @doc "Queue every canvas of a prepared atlas (idempotent per atlas and canvas)."
+  def enqueue_prepared(%{manifest: manifest, bbox: bbox}) do
     id = atlas_id(manifest.id)
 
     atlas =
