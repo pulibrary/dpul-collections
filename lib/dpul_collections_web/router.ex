@@ -97,7 +97,9 @@ defmodule DpulCollectionsWeb.Router do
         additional_pages: [
           broadway: BroadwayDashboard,
           index_metrics: DpulCollectionsWeb.LiveDashboard.IndexingMetricsPage,
-          index_validation: DpulCollectionsWeb.LiveDashboard.IndexValidationPage
+          index_validation: DpulCollectionsWeb.LiveDashboard.IndexValidationPage,
+          # adding atlases, for admins (prototype; see docs/tech/georeferencing.md)
+          georeferencer: DpulCollectionsWeb.Georeferencer.DashboardPage
         ]
 
       oban_dashboard("/oban")

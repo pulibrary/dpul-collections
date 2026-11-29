@@ -17,7 +17,7 @@ Everything is in its own folders; outside them only a few lines refer to it.
 | web (pages, controller, routes) | `lib/dpul_collections_web/georeferencer/` (`DpulCollectionsWeb.Georeferencer.*`) |
 | browser | `assets/js/georeferencer/` (page hooks, Web Worker, OCR, fitting) |
 | tests | `test/dpul_collections/georef/`, `test/dpul_collections_web/georeferencer/`, `test/support/georef/` (fixtures, a stand-in for `osmium`) |
-| outside those | `use DpulCollectionsWeb.Georeferencer.Routes` in the router; two lines in `assets/js/hooks.js`; the `js/georeferencer/worker.js` entry and the fs/path/crypto externals in the esbuild args (`config/config.exs`); the `:georeferencer` and `DpulCollections.Georef` settings in `config/dev.exs` and `config/test.exs`; npm packages `onnxruntime-web`, `@techstark/opencv-js`, `leaflet`; migrations `2026112616*`–`2026112618*` (tables `georef_atlases`, `georef_jobs`, `georef_contributions`) |
+| outside those | `use DpulCollectionsWeb.Georeferencer.Routes` and the `georeferencer:` LiveDashboard page in the router; two lines in `assets/js/hooks.js`; the `js/georeferencer/worker.js` entry and the fs/path/crypto externals in the esbuild args (`config/config.exs`); the `:georeferencer` and `DpulCollections.Georef` settings in `config/dev.exs` and `config/test.exs`; npm packages `onnxruntime-web`, `@techstark/opencv-js`, `leaflet`; migrations `2026112616*`–`2026112618*` (tables `georef_atlases`, `georef_jobs`, `georef_contributions`) |
 
 **On and off**: `config :dpul_collections, :georeferencer, enabled: true` (on in
 dev and test, off by default, so off in production). Off, every
@@ -33,11 +33,16 @@ and OCR models are in `~/.cache/dpul_georef` (`Georef.cache_dir/0`).
 ## Pages
 
 * `/georeferencer` — the main page. Shows the queue (atlases in order, with
-  progress), a form to add an atlas by IIIF manifest URL, the worker's status
-  and a live map. There is no choosing what to run: every open page takes the
+  progress), the worker's status and a live map. There is no choosing what to run: every open page takes the
   oldest waiting sheet. The map follows the sheet being worked on (its town on
   claim, each part as it is fitted, using the atlas projection sent with the
   job) and shows everyone's finished sheets, warped into place.
+* `/dev/dashboard/georeferencer` — adding an atlas, for admins (the
+  LiveDashboard's login). Paste a IIIF manifest URL or upload a saved manifest
+  (the Library of Congress refuses scripts); the page shows where the town will
+  be searched (the title's state's streets, a box on a map, how many named
+  streets are in it) and the atlas is queued only when the admin says so,
+  after widening the box if a big city's sheets reach past it.
 * `/georeferencer/review` — placing by hand, opened in a new tab from the main
   page (see below).
 * `/georeferencer/results` — your contributions (JSON, Allmaps links) and each
@@ -46,11 +51,14 @@ and OCR models are in `~/.cache/dpul_georef` (`Georef.cache_dir/0`).
 
 ## Server (`DpulCollections.Georef.Collab*`, cheap work only)
 
-* `Queue.enqueue(manifest_url)`: fetches the manifest (`Georef.Manifest`),
-  finds the town (`Georef.search_bbox`: the title's place in OSM, the catalog
-  bbox only as a hint) and prepares its OSM extract (`Georef.Osm`, from a
-  state `.osm.pbf` clipped with `osmium`; nothing is fetched at query time).
-  Each canvas becomes a `georef_jobs` row.
+* `Queue.prepare(manifest)` then `Queue.enqueue_prepared/1` (`Queue.enqueue/1`
+  does both): fetches the manifest (`Georef.Manifest`), finds the town
+  (`Georef.search_bbox`: the title's place in OSM, the catalog bbox only as a
+  hint) and prepares its OSM extract (`Georef.Osm`, from a state `.osm.pbf`
+  clipped with `osmium`; nothing is fetched at query time). A title naming a
+  US state with no extract on disk downloads that state's from Geofabrik
+  first (`Osm.ensure_extract/1`); a title naming none uses the default (New
+  Jersey). Each canvas becomes a `georef_jobs` row.
 * Claims are `FOR UPDATE SKIP LOCKED`, oldest first. A closed tab's claim goes
   straight back (the LiveView's `terminate` calls `Queue.release`); any other
   claim quiet for 10 minutes is handed out again; after three failures a job

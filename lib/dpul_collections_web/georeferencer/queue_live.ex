@@ -6,26 +6,13 @@ defmodule DpulCollectionsWeb.Georeferencer.QueueLive do
   """
   use DpulCollectionsWeb, :live_view
   alias DpulCollections.Georef.Collab.Queue
-  alias DpulCollections.Georef.Manifest
 
   def mount(_params, _session, socket) do
     if connected?(socket), do: Queue.subscribe()
 
     socket =
       socket
-      |> assign(
-        page_title: "Georeference with us",
-        manifest: "",
-        queueing: false,
-        preparing: false,
-        prepared: nil,
-        to_review: 0
-      )
-      |> allow_upload(:manifest_file,
-        accept: ~w(.json),
-        max_entries: 1,
-        max_file_size: 20_000_000
-      )
+      |> assign(page_title: "Georeference with us", to_review: 0)
       |> assign_counts()
       |> then(&if(connected?(&1), do: assign_review(&1), else: &1))
 
@@ -75,93 +62,8 @@ defmodule DpulCollectionsWeb.Georeferencer.QueueLive do
     {:reply, %{ok: true}, socket}
   end
 
-  # Adding an atlas: a manifest URL or a saved manifest file (the Library of Congress refuses
-  # scripts, so its manifests are saved by hand) is prepared first, and queued once a person
-  # has seen where it will be searched for.
-  def handle_event("validate", _, socket), do: {:noreply, socket}
-
-  def handle_event("prepare", params, socket) do
-    url = String.trim(params["manifest"] || "")
-
-    files =
-      consume_uploaded_entries(socket, :manifest_file, fn %{path: path}, _ ->
-        {:ok, File.read!(path)}
-      end)
-
-    source =
-      case files do
-        [json | _] -> {:file, json}
-        [] -> if url =~ ~r{\Ahttps://[^\s]+\z}, do: {:url, url}
-      end
-
-    case source do
-      nil ->
-        {:noreply,
-         put_flash(socket, :error, "Paste an IIIF manifest URL or choose a saved manifest.")}
-
-      source ->
-        {:noreply,
-         socket
-         |> assign(preparing: true, prepared: nil, manifest: url)
-         |> start_async(:prepare, fn -> Queue.prepare(manifest(source)) end)}
-    end
-  end
-
-  def handle_event("widen", _, socket) do
-    prepared = socket.assigns.prepared
-
-    {:noreply,
-     socket |> assign(preparing: true) |> start_async(:prepare, fn -> Queue.widen(prepared) end)}
-  end
-
-  def handle_event("cancel", _, socket),
-    do: {:noreply, assign(socket, prepared: nil, manifest: "")}
-
-  def handle_event("queue", _, socket) do
-    prepared = socket.assigns.prepared
-
-    {:noreply,
-     socket
-     |> assign(queueing: true)
-     |> start_async(:queue, fn -> Queue.enqueue_prepared(prepared) end)}
-  end
-
-  defp manifest({:url, url}), do: url
-  defp manifest({:file, json}), do: json |> Jason.decode!() |> Manifest.parse()
-
   def handle_async(:to_review, {:ok, n}, socket), do: {:noreply, assign(socket, to_review: n)}
   def handle_async(:to_review, {:exit, _}, socket), do: {:noreply, socket}
-
-  def handle_async(:prepare, {:ok, prepared}, socket),
-    do: {:noreply, assign(socket, preparing: false, prepared: prepared)}
-
-  def handle_async(:prepare, {:exit, reason}, socket) do
-    {:noreply,
-     socket
-     |> assign(preparing: false)
-     |> put_flash(:error, "Couldn't read that manifest: #{why(reason)}")}
-  end
-
-  def handle_async(:queue, {:ok, atlas}, socket) do
-    {:noreply,
-     socket
-     |> assign(queueing: false, manifest: "", prepared: nil)
-     |> put_flash(:info, "Queued #{atlas.label}: #{sheets(length(atlas.canvases))}.")
-     |> assign_counts()}
-  end
-
-  def handle_async(:queue, {:exit, reason}, socket) do
-    {:noreply,
-     socket
-     |> assign(queueing: false)
-     |> put_flash(
-       :error,
-       "Couldn't queue that manifest: #{why(reason)}"
-     )}
-  end
-
-  defp why({%{message: m}, _stack}) when is_binary(m), do: String.slice(m, 0, 200)
-  defp why(reason), do: reason |> inspect() |> String.slice(0, 200)
 
   # the tab closed or reloaded mid-sheet: put its sheet back for someone else
   def terminate(_reason, socket) do
@@ -223,81 +125,9 @@ defmodule DpulCollectionsWeb.Georeferencer.QueueLive do
                 0
               )} done
             </span>
-            <form
-              :if={!@prepared}
-              id="queue-atlas"
-              phx-submit="prepare"
-              phx-change="validate"
-              class="flex flex-wrap items-center gap-1 grow max-w-2xl"
-            >
-              <input
-                name="manifest"
-                value={@manifest}
-                placeholder="Add an atlas: paste its IIIF manifest URL"
-                class="grow h-7 border border-sage-400 px-2 text-xs"
-              />
-              <label
-                class="cursor-pointer text-stone-600"
-                title="A manifest saved from a site that refuses scripts, like the Library of Congress"
-              >
-                or a saved manifest
-                <.live_file_input upload={@uploads.manifest_file} class="text-xs max-w-48" />
-              </label>
-              <button class="btn-primary h-7 px-3 text-xs" disabled={@preparing}>
-                {if @preparing, do: "Preparing…", else: "Add"}
-              </button>
-            </form>
-          </div>
-          <div
-            :if={@prepared}
-            id="prepared-atlas"
-            class="mb-3 grid gap-3 border border-sage-400 bg-white p-3 md:grid-cols-[1fr_22rem]"
-          >
-            <div class="space-y-1">
-              <p class="font-semibold">{@prepared.manifest.label}</p>
-              <p>{sheets(length(@prepared.manifest.canvases))}</p>
-              <p>
-                Searching for <b>{@prepared.town}</b>
-                in {state_name(@prepared.state)}'s OpenStreetMap streets,
-                a box {box_size(@prepared.bbox)}.
-              </p>
-              <p :if={@prepared.streets > 0}>
-                {@prepared.streets} named streets in the box.
-              </p>
-              <p :if={@prepared.streets == 0} class="text-accent">
-                No named streets in the box: the town wasn't found where the title says.
-              </p>
-              <p class="text-stone-600">
-                The sheets must lie inside the box. A big city's atlas can reach past it: widen it.
-              </p>
-              <div class="flex gap-2 pt-1">
-                <button
-                  phx-click="queue"
-                  class="btn-primary h-7 px-3 text-xs"
-                  disabled={@queueing or @preparing}
-                >
-                  {if @queueing,
-                    do: "Queueing…",
-                    else: "Queue #{sheets(length(@prepared.manifest.canvases))}"}
-                </button>
-                <button
-                  phx-click="widen"
-                  class="h-7 border border-sage-400 px-3 text-xs"
-                  disabled={@preparing}
-                >
-                  {if @preparing, do: "Widening…", else: "Widen the box"}
-                </button>
-                <button phx-click="cancel" class="filter-link text-xs">Cancel</button>
-              </div>
-            </div>
-            <iframe
-              title="The search box"
-              class="h-56 w-full border border-sage-300"
-              src={"https://www.openstreetmap.org/export/embed.html?layer=mapnik&bbox=" <> Enum.join(Tuple.to_list(@prepared.bbox), ",")}
-            ></iframe>
           </div>
           <p :if={@atlases == []}>
-            Nothing queued yet. Add an atlas and every open copy of this page starts on it.
+            Nothing queued yet. When an atlas is added, every open copy of this page starts on it.
           </p>
           <div :if={@atlases != []} class="max-h-72 overflow-y-auto border-t border-sage-300">
             <table class="w-full">
@@ -352,23 +182,4 @@ defmodule DpulCollectionsWeb.Georeferencer.QueueLive do
     finished = Map.get(c, "done", 0) + Map.get(c, "failed", 0)
     if total == 0, do: 0, else: round(100 * finished / total)
   end
-
-  defp state_name(nil), do: "New Jersey"
-
-  defp state_name(state),
-    do:
-      state
-      |> String.split("-")
-      |> Enum.map_join(" ", &String.capitalize/1)
-      |> String.replace(" Of ", " of ")
-
-  # "13 × 13 km"
-  defp box_size({a, b, c, d}) do
-    km_x = (c - a) * 111.32 * :math.cos((b + d) / 2 * :math.pi() / 180)
-    km_y = (d - b) * 110.57
-    "#{round(km_x)} × #{round(km_y)} km"
-  end
-
-  defp sheets(1), do: "1 sheet"
-  defp sheets(n), do: "#{n} sheets"
 end
