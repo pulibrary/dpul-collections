@@ -188,9 +188,10 @@ export const GeorefVolunteer = {
         this.ui.mine.textContent = `This session: ${this.done} sheet${this.done === 1 ? "" : "s"} (last: ${ok} of ${result.parts.length} parts placed, ${Math.round((performance.now() - this.started) / 1000)} s)`;
         after();
       });
-    } else if (/device (is )?lost|\[Device\][^\n]*lost/i.test(String(error))) {
-      // the GPU went away (the machine slept, a driver reset): hand the sheet back untouched and
-      // start over with a new device; give up for now after three losses in a row
+    } else if (/device (is )?lost|\[Device\][^\n]*lost|No WebGPU adapter/i.test(String(error))) {
+      // the GPU went away (the machine slept, a driver reset; or the worker found no adapter, which
+      // the page's check at load can't rule out later): hand the sheet back untouched and start over
+      // with a new device; give up for now after three losses in a row
       this.lost++;
       this.ui.step.textContent = "Lost the GPU (did the computer sleep?); starting again";
       this.ask("release", { worker: this.workerId }, 20000, () => {

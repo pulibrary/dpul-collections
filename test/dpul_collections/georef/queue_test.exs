@@ -207,6 +207,22 @@ defmodule DpulCollections.Georef.QueueTest do
     assert Enum.map(Queue.parts(atlas), & &1["status"]) == ["ok", "ok"]
   end
 
+  test "a skeleton sheet on the ground of its full sheet isn't a conflict" do
+    word = fn t -> %{"text" => t, "score" => 0.9, "quad" => [[0, 0], [9, 0], [9, 9], [0, 9]]} end
+    a = Queue.claim("tab-1", nil)
+    b = Queue.claim("tab-1", nil)
+    :ok = Queue.complete(a.id, "tab-1", nil, %{"parts" => [@part], "tokens" => [word.("103")]})
+
+    :ok =
+      Queue.complete(b.id, "tab-1", nil, %{
+        "parts" => [@part],
+        "tokens" => [word.("103"), word.("SKELETON")]
+      })
+
+    atlas = Repo.get!(Atlas, "00000000-0000-0000-0000-0000000000aa")
+    assert Enum.map(Queue.parts(atlas), & &1["status"]) == ["ok", "ok"]
+  end
+
   test "two same-scale sheets fitted on top of each other are both declined" do
     a = Queue.claim("tab-1", nil)
     b = Queue.claim("tab-1", nil)
@@ -390,6 +406,97 @@ defmodule DpulCollections.Georef.QueueTest do
     refute Neighbours.anchor?(Map.delete(anchor, "grid"))
     refute Neighbours.anchor?(%{anchor | "status" => "unsure"})
     refute Neighbours.anchor?(nil)
+  end
+
+  test "an atlas's scales cluster its anchors, and a part 2 to 8 % off one is off scale" do
+    alias DpulCollections.Georef.Collab.Neighbours
+    # a second printed scale (a key map's) of its own; a lone outlier is no cluster
+    assert Neighbours.scale_clusters([
+             0.04,
+             0.041,
+             0.039,
+             0.0405,
+             0.042,
+             0.16,
+             0.161,
+             0.159,
+             0.5,
+             0
+           ]) ==
+             [0.0405, 0.16]
+
+    assert Neighbours.scale_clusters([0.04, 0.041]) == []
+    at = fn s -> Map.put(@part, "transform", %{"a" => s, "b" => 0.0, "tx" => 0, "ty" => 0}) end
+    assert Neighbours.off_scale?(at.(0.042), [0.04, 0.16])
+    refute Neighbours.off_scale?(at.(0.0405), [0.04])
+    refute Neighbours.off_scale?(at.(0.046), [0.04])
+    refute Neighbours.off_scale?(Map.put(at.(0.042), "key_map", true), [0.04])
+    refute Neighbours.off_scale?(%{at.(0.042) | "status" => "unsure"}, [0.04])
+    refute Neighbours.off_scale?(at.(0.042), [])
+  end
+
+  test "a placed sheet off its atlas's scale goes round again to be refitted at it", %{
+    atlas: atlas
+  } do
+    user = user_fixture()
+    Repo.delete_all(Job)
+
+    atlas =
+      atlas
+      |> Ecto.Changeset.change(
+        canvases: for(i <- 0..4, do: %{hd(atlas.canvases) | "id" => "c#{i}"})
+      )
+      |> Repo.update!()
+
+    for i <- 0..4, do: Repo.insert!(%Job{atlas_id: atlas.id, canvas_index: i})
+    at = fn p, s -> put_in(p, ["transform", "a"], s) end
+    anchor = Map.merge(@part, %{"contrast" => 0.5, "grid" => %{"delta" => 1}})
+
+    for i <- 0..4 do
+      job = Queue.claim("tab-1", user)
+      # sheet 4 placed 5 % larger than the other four
+      part = if job.canvas_index == 4, do: at.(@part, 0.042), else: anchor
+
+      :ok =
+        Queue.complete(job.id, "tab-1", user, %{
+          "parts" => [part],
+          "tokens" => [
+            %{"text" => "#{i}", "score" => 0.9, "quad" => [[0, 0], [9, 0], [9, 9], [0, 9]]}
+          ]
+        })
+    end
+
+    again = Queue.claim("tab-1", user)
+    assert {again.canvas_index, again.round} == {4, 2}
+    assert [%{"transform" => %{"a" => 0.042}}] = again.refit
+    assert Queue.claim("tab-1", user) == nil
+
+    moved = Map.merge(at.(@part, 0.0401), %{"atlas_scale" => %{"from" => 0.042, "to" => 0.0401}})
+
+    :ok =
+      Queue.complete(again.id, "tab-1", user, %{"parts" => [moved], "refit" => true, "round" => 2})
+
+    assert %{"a" => 0.0401} = Enum.at(Queue.parts(Repo.get!(Atlas, atlas.id)), 4)["transform"]
+    # the first pass's words stay with the sheet, and the moved part is credited
+    assert %{"tokens" => [_], "refit" => true} =
+             Repo.get_by!(Job, atlas_id: atlas.id, canvas_index: 4, round: 2).result
+
+    assert %{"a" => 0.0401} = Collab.latest_by_part(atlas.id)[{"c4", 1}].transform
+  end
+
+  test "a sheet with an unplaced part runs in full in the second pass, not as a refit" do
+    anchor = Map.merge(@part, %{"contrast" => 0.5, "grid" => %{"delta" => 1}})
+    a = Queue.claim("tab-1", nil)
+    b = Queue.claim("tab-1", nil)
+    :ok = Queue.complete(a.id, "tab-1", nil, %{"parts" => [anchor]})
+
+    :ok =
+      Queue.complete(b.id, "tab-1", nil, %{
+        "parts" => [anchor, %{@part | "part" => 2, "status" => "unsure"}]
+      })
+
+    again = Queue.claim("tab-1", nil)
+    assert again.round == 2 and again.refit == nil
   end
 
   test "a later round with nothing earlier to beat counts", %{atlas: atlas} do

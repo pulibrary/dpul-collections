@@ -25,6 +25,50 @@ defmodule DpulCollections.Georef.Collab.Neighbours do
 
   def anchor?(_), do: false
 
+  # search.js scaleClusters / atlasScaleFit: an atlas's scales (its anchors' scales within 8 % of
+  # their median, at least 3 to a cluster), and when a part is off the nearest one by 2..8 %
+  @scale_cluster 0.08
+  @scale_min 3
+  @scale_same 0.02
+
+  @doc "The anchors' scales (metres per pixel) grouped as search.js `scaleClusters` does."
+  def scale_clusters(scales), do: clusters(Enum.filter(scales, &(&1 > 0)), [])
+
+  defp clusters(rest, out) when length(rest) < @scale_min, do: Enum.reverse(out)
+
+  defp clusters(rest, out) do
+    m = median(rest)
+    {mine, others} = Enum.split_with(rest, &(abs(:math.log(&1 / m)) <= @scale_cluster))
+
+    if length(mine) < @scale_min,
+      do: Enum.reverse(out),
+      else: clusters(others, [median(mine) | out])
+  end
+
+  defp median(xs) do
+    s = Enum.sort(xs)
+    n = length(s)
+
+    if rem(n, 2) == 1,
+      do: Enum.at(s, div(n, 2)),
+      else: (Enum.at(s, div(n, 2) - 1) + Enum.at(s, div(n, 2))) / 2
+  end
+
+  @doc """
+  A placed part the atlas-scale refit could move: 2..8 % off the nearest of the
+  atlas's scale clusters (farther, it's another printed scale). Not key maps.
+  """
+  def off_scale?(
+        %{"status" => "ok", "transform" => %{"a" => a, "b" => b}} = p,
+        [_ | _] = clusters
+      ) do
+    s = :math.sqrt(a * a + b * b)
+    off = clusters |> Enum.map(&abs(:math.log(s / &1))) |> Enum.min()
+    p["key_map"] != true and off > @scale_same and off <= @scale_cluster
+  end
+
+  def off_scale?(_, _), do: false
+
   @doc """
   The round-1 anchors and every placed part's footprint (metres, in the town's
   projection), each with its canvas index: `%{anchors: [...], placed: [...]}`.

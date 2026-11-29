@@ -5,9 +5,9 @@
 import { fromImage, readPage, loadOcr } from "./ocr";
 import { neatline, splitParts, loadCv } from "./sheetgeom";
 import { toToken, sheetLabels, tileStarts, cutByTileEdge, dedupeTiles, gazetteer, TILE, matchName, normalize, suffixOnly } from "./labels";
-import { prepareInk, partSheet, samplePoints, waterPoints, targetedLabels, pointInPoly, fwd, toAB, labelStatus, nearestSeg, LABEL_TOL } from "./engine";
+import { prepareInk, partSheet, samplePoints, waterPoints, targetedLabels, pointInPoly, fwd, toAB, fromAB, labelStatus, nearestSeg, gridCheck, LABEL_TOL } from "./engine";
 import { gpuDevice, makeGpu } from "./gpu";
-import { findPlacement, distinctLabels, scaleClusters, CONTRAST_OK } from "./search";
+import { findPlacement, distinctLabels, scaleClusters, atlasScaleFit, contrast, CONTRAST_OK } from "./search";
 
 const STANDARD_FT = [50, 60, 100, 200, 300, 400, 500, 600, 800, 1000];
 // Princeton's scans: 395 dpi, 355..427 allowing for shrinkage and trimming. Another library's
@@ -193,6 +193,7 @@ async function cachePut(key, value) {
 /** job: {canvas: {id, label, service, width, height}, town: osm url, exclude_keys}
  *  -> {parts: [...], timings, counts} */
 export async function processCanvas(job, onStep = () => {}) {
+  if (job.refit) return refitCanvas(job, onStep);
   const t = { start: performance.now() }, lap = (k) => (t[k] = Math.round(performance.now() - t.start));
   const c = job.canvas;
   setScanDpi(job.scan_dpi);
@@ -319,6 +320,44 @@ export async function processCanvas(job, onStep = () => {}) {
     counts: { tokens: wholeTokens.length, tile_tokens: tileTokens.length, labels: labels.length, tiles: nTiles },
     gpu: gpuDev.info,
   };
+}
+
+/** A placed sheet whose part sits 2..8 % off its atlas's scale (Queue.maybe_rename_round): its
+ *  first-pass parts (job.refit) refitted at the atlas's scale (search.js atlasScaleFit), no OCR or
+ *  search. A part changes only when the refit is accepted and still lines up; the server merges the
+ *  parts into the first pass's result. */
+async function refitCanvas(job, onStep) {
+  const t = { start: performance.now() }, lap = (k) => (t[k] = Math.round(performance.now() - t.start));
+  const c = job.canvas;
+  onStep("loading the town");
+  const town = withAliases(await loadTown(job.town), job.renames);
+  gpuDev ||= await gpuDevice();
+  lap("loaded");
+  const clusters = scaleClusters(job.neighbours.anchors.filter((a) => a.canvas !== job.canvas_index));
+  onStep("preparing the street corridors");
+  const ink = await prepareInk(await fetchImage(c.service, "3000,"), c.width);
+  lap("ink");
+  const out = [];
+  for (const p of job.refit) {
+    const res = { ...p };
+    out.push(res);
+    if (p.status !== "ok" || !p.transform || p.key_map) continue;
+    const labs = distinctLabels(targetedLabels((p.labels || []).map((l) => ({ ...l })), town.targets));
+    if (labs.length < 2) continue;
+    onStep(`refitting part ${p.part} at the atlas's scale`);
+    const sheet = partSheet(ink, p.mask), gpu = await makeGpu(gpuDev, sheet, town.pts, labs);
+    try {
+      const hitsOf = (T) => labelStatus(T, labs).filter((l) => l.d <= LABEL_TOL).length, gridOf = (T) => gridCheck(sheet, town.pts, T);
+      const T = fromAB(p.transform), now = { T, hits: hitsOf(T), contrast: await contrast(gpu, sheet, T) };
+      const a = await atlasScaleFit(gpu, sheet, now, labs, clusters, { hitsOf, gridOf });
+      if (a?.accepted && a.contrast >= CONTRAST_OK)
+        Object.assign(res, { transform: toAB(a.T), label_hits: a.hits, contrast: a.contrast, grid: a.grid, corridor: [a.good, a.bad], scale_m_per_px: a.T[0], atlas_scale: a.atlasScale });
+    } finally {
+      gpu.destroy();
+    }
+  }
+  lap("fit");
+  return { parts: out, votes: [], refit: true, round: job.round, timings: t, counts: {}, gpu: gpuDev.info };
 }
 
 // Georef.label_junctions + Geometry.hypotheses: each street name marks a line on the sheet; two

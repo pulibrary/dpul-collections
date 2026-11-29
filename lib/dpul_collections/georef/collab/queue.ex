@@ -187,8 +187,17 @@ defmodule DpulCollections.Georef.Collab.Queue do
       scan_dpi: Atlas.scan_dpi(atlas),
       renames: if(job.round > 1, do: atlas.renames || %{}, else: %{}),
       # the atlas-level round: the sheets placed beyond doubt, and every placed footprint
-      neighbours: if(job.round > 1, do: Neighbours.for_atlas(atlas.id))
+      neighbours: if(job.round > 1, do: Neighbours.for_atlas(atlas.id)),
+      # a placed sheet back only to be refitted at the atlas's scale: its first-pass parts
+      refit: if(job.round > 1, do: refit_parts(job))
     }
+  end
+
+  # the first pass's parts, when every one was placed (maybe_rename_round's refits); else nil and
+  # the sheet runs in full
+  defp refit_parts(job) do
+    ps = earlier_parts(job)
+    if ps != [] and Enum.all?(checked(ps), &(&1["status"] == "ok")), do: ps
   end
 
   @doc """
@@ -201,6 +210,7 @@ defmodule DpulCollections.Georef.Collab.Queue do
     if job && job.status == "claimed" && job.worker == worker do
       atlas = Atlas |> Repo.get!(job.atlas_id) |> Atlas.base()
       canvas = Enum.at(atlas["sheets"], job.canvas_index)
+      result = with_earlier(job, result)
       parts = checked(result["parts"])
 
       Repo.transaction(fn ->
@@ -214,8 +224,13 @@ defmodule DpulCollections.Georef.Collab.Queue do
         |> Repo.update!()
 
         better? = job.round == 1 or fitted(parts) > fitted(earlier_parts(job))
+        # a refit (refitCanvas) credits the parts it moved, when it lost none
+        refit? = result["refit"] == true and fitted(parts) >= fitted(earlier_parts(job))
 
-        for p <- parts, p["status"] == "ok", user != nil, better? do
+        for p <- parts,
+            p["status"] == "ok",
+            user != nil,
+            better? or (refit? and p["atlas_scale"] != nil) do
           {:ok, _} =
             Collab.save_part(
               user,
@@ -241,6 +256,19 @@ defmodule DpulCollections.Georef.Collab.Queue do
     end
   end
 
+  # a refit's result is the first pass's with its parts refitted: the words, border and timings of
+  # the first pass stay (the consistency check reads sheet numbers off the words), its rename votes
+  # don't count twice
+  defp with_earlier(%Job{round: r} = job, %{"refit" => true} = result) when r > 1 do
+    earlier = earlier_result(job) || %{}
+
+    earlier
+    |> Map.merge(Map.take(result, ~w(parts refit round timings gpu)))
+    |> Map.put("votes", [])
+  end
+
+  defp with_earlier(_, result), do: result
+
   defp suggests?(job),
     do: Enum.any?((job.result || %{})["parts"] || [], &(&1["neighbour"] == true))
 
@@ -262,6 +290,13 @@ defmodule DpulCollections.Georef.Collab.Queue do
   end
 
   defp earlier_parts(job) do
+    case earlier_result(job) do
+      %{"parts" => ps} -> ps
+      _ -> []
+    end
+  end
+
+  defp earlier_result(job) do
     Repo.one(
       from j in Job,
         where:
@@ -271,10 +306,6 @@ defmodule DpulCollections.Georef.Collab.Queue do
         limit: 1,
         select: j.result
     )
-    |> case do
-      %{"parts" => ps} -> ps
-      _ -> []
-    end
   end
 
   @doc """
@@ -311,11 +342,14 @@ defmodule DpulCollections.Georef.Collab.Queue do
               Enum.any?(checked((&1.result || %{})["parts"]), fn p -> Neighbours.anchor?(p) end))
         )
 
-      if (table != %{} or anchors?) and again != [] do
-        if table != %{},
-          do:
-            Repo.get!(Atlas, atlas_id) |> Ecto.Changeset.change(renames: table) |> Repo.update!()
+      refits = refit_canvases(round1)
 
+      if table != %{} and again != [],
+        do: Repo.get!(Atlas, atlas_id) |> Ecto.Changeset.change(renames: table) |> Repo.update!()
+
+      again = if (table != %{} or anchors?) and again != [], do: again, else: []
+
+      if again != [] or refits != [] do
         now = DateTime.utc_now()
         # the atlas's place in the queue: its second pass goes next, not after every other atlas
         place = round1 |> Enum.map(& &1.inserted_at) |> Enum.min(DateTime)
@@ -323,7 +357,7 @@ defmodule DpulCollections.Georef.Collab.Queue do
         Repo.insert_all(
           Job,
           for(
-            i <- again,
+            i <- again ++ refits,
             do: %{
               id: Ecto.UUID.generate(),
               atlas_id: atlas_id,
@@ -344,6 +378,32 @@ defmodule DpulCollections.Georef.Collab.Queue do
     end
 
     :ok
+  end
+
+  @doc """
+  The placed sheets of an atlas's finished round-1 jobs with a part 2..8 % off
+  the atlas's scale (the other sheets' anchors, `Neighbours.scale_clusters/1`):
+  they go round again only to be refitted at it (pipeline.js `refitCanvas`).
+  Held out on New Orleans, 13 of 26 such parts moved and their streets' error
+  fell by a median 1 m (of about 3).
+  """
+  def refit_canvases(round1) do
+    # each anchor's canvas and scale (Neighbours.for_atlas sends the browser the same)
+    anchors =
+      for j <- round1,
+          j.status == "done",
+          p <- checked((j.result || %{})["parts"]),
+          Neighbours.anchor?(p),
+          %{"a" => a, "b" => b} = p["transform"],
+          do: {j.canvas_index, :math.sqrt(a * a + b * b)}
+
+    for j <- round1,
+        j.status == "done",
+        ps = checked((j.result || %{})["parts"]),
+        ps != [] and Enum.all?(ps, &(&1["status"] == "ok")),
+        clusters = Neighbours.scale_clusters(for({i, s} <- anchors, i != j.canvas_index, do: s)),
+        Enum.any?(ps, &Neighbours.off_scale?(&1, clusters)),
+        do: j.canvas_index
   end
 
   @doc """
@@ -481,9 +541,11 @@ defmodule DpulCollections.Georef.Collab.Queue do
         {i,
          Enum.reduce(js, fn j, best ->
            # a later round that places no more parts still shows when it suggests a placement
-           # beside a neighbour (for a person to confirm)
+           # beside a neighbour (for a person to confirm), or refitted the parts at the atlas's
+           # scale (it holds the first pass's parts, moved where the refit was accepted)
            if fitted(j.result["parts"]) > fitted(best.result["parts"]) or
-                (fitted(j.result["parts"]) == fitted(best.result["parts"]) and suggests?(j)),
+                (fitted(j.result["parts"]) == fitted(best.result["parts"]) and
+                   (suggests?(j) or j.result["refit"] == true)),
               do: j,
               else: best
          end)}
@@ -533,8 +595,19 @@ defmodule DpulCollections.Georef.Collab.Queue do
          end}
       end
 
+    # a skeleton sheet (the blocks' outlines only, "SKELETON" by its number: New Orleans 1895
+    # binds one after each of its sheets) covers the same ground as its full sheet, rightly:
+    # each kind is checked on its own
+    skeleton? = fn r ->
+      Enum.any?(Map.get(tokens_by_id, r.canvas.id, []), &(&1.text =~ ~r/skeleton/i))
+    end
+
     losers =
-      DpulCollections.Georef.Consistency.losers(fitted, &Map.get(tokens_by_id, &1.id, []))
+      fitted
+      |> Enum.group_by(skeleton?)
+      |> Enum.flat_map(fn {_, rs} ->
+        DpulCollections.Georef.Consistency.losers(rs, &Map.get(tokens_by_id, &1.id, []))
+      end)
       |> MapSet.new(fn {r, _} -> r.idx end)
 
     for {p, i} <- Enum.with_index(parts) do

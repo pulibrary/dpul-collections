@@ -82,6 +82,17 @@ atlas's first round is done, `Renames.table` turns agreeing votes (>= 2,
 canvases with an unplaced part are queued again (round 2) with them. A round-2
 result replaces round 1 only when it places more parts.
 
+**Atlas-scale refits.** The same round sends back fully placed sheets with a
+part 2–8 % off the atlas's scale (the other sheets' anchors, clustered by
+`Neighbours.scale_clusters`; `Queue.refit_canvases`). Their job carries the
+first-pass parts (`refit`), and the browser (`pipeline.js` `refitCanvas`, no
+OCR, about 5 s) refits each at the nearest cluster's scale (`search.js`
+`atlasScaleFit`), keeping a refit only if no name is lost, the printed streets
+line up as well and the grid holds. The server merges the parts into the first
+pass's result; it shows when it places as many parts, and credits the parts it
+moved. Held out (fitted on half of the streets, judged on the rest), the
+accepted refits on New Orleans cut the streets' error by a median 1 m of about 3.
+
 ## Browser (`assets/js/georeferencer/`, in a Web Worker: `worker.js`)
 
 Per canvas (`pipeline.js` `processCanvas`), about 30 s on an M2 Max, 21 s of
