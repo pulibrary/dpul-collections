@@ -155,7 +155,15 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
   const waterSays = (a, b) =>
     lines(a) && lines(b) && a.water != null && b.water != null && Math.abs(a.water - b.water) > WATER_DECISIVE ? b.water - a.water : 0;
   const byPickDry = (a, b) => lines(b) - lines(a) || byRank(a, b);
-  const byPick = (a, b) => lines(b) - lines(a) || waterSays(a, b) || byRank(a, b);
+  // a placement beside a neighbour that lines up, though on fewer names than the gates want, is
+  // the best suggestion for a person to confirm when nothing can be accepted
+  const crosses = (T) => {
+    const dirs = labelStatus(T, all).filter((l) => l.d <= LABEL_TOL).map((l) => { const n = nearestSeg(l.segs, l.x, l.y); return Math.atan2(n.ey, n.ex); });
+    const between = (x, y) => { const d = Math.abs(x - y) % Math.PI; return (Math.min(d, Math.PI - d) * 180) / Math.PI; };
+    return dirs.some((x) => dirs.some((y) => between(x, y) > 30));
+  };
+  const suggests = (c) => !!c.neighbour && c.hits >= 2 && crosses(c.T) && c.contrast >= CONTRAST_OK && !!c.grid && !c.grid.bad && c.grid.fit >= NEIGHBOUR_GRID_FIT;
+  const byPick = (a, b) => lines(b) - lines(a) || suggests(b) - suggests(a) || waterSays(a, b) || byRank(a, b);
   pool.sort(byRank);
   // refine the top three, plus the best two that could be accepted already
   const tops = [...pool.slice(0, 3), ...pool.slice(3).filter((c) => c.contrast >= CONTRAST_OK && passes(c)).slice(0, 2)];
@@ -225,10 +233,22 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
   // right angles (engine.gridRotations), leaving scale and position: each label votes for the
   // positions that put it on its street, and the positions most streets agree on are tried
   // (Salem 1895 sheet 11: found at -17 deg, Court, State, Front and Commercial on their streets).
+  // Never for fewer names than a placement that lines up already has (contrast and grid, failing only
+  // a gate): Belleville sheet 47 lined up on Union, DeWitt, Prospect and Hornblower (all parallel,
+  // so no crossing names) and the vote put it 570 m away on three names that cross.
   if (!refined.some(lines)) {
-    const voted = gridVote(sheet, all, range, cu, cv, hitsOf, passes);
+    const floor = Math.max(0, ...refined.filter((r) => r.contrast >= CONTRAST_OK && !r.grid?.bad).map((r) => r.hits));
+    const voted = gridVote(sheet, all, range, cu, cv, hitsOf, (c) => c.hits >= floor && passes(c));
     if (voted.length) onStep("voting at the grid's angle");
     for (const c of voted) await refine(c);
+  }
+  // the neighbour vote (the atlas-level round): still nothing acceptable, and the job brings the
+  // atlas's sheets placed beyond doubt (Collab.Neighbours). A sheet shares their rotation and
+  // scale, so only where it lies is open: beside one of them, where its names land.
+  if (!refined.some(lines) && opts.neighbours?.anchors?.length) {
+    const near = neighbourVote(sheet, all, cu, cv, hitsOf, opts.neighbours);
+    if (near.length) onStep("trying beside the neighbouring sheets");
+    for (const c of near) await refine(c);
   }
   // (for attribution: the plain ranking's choice, before the pick's preference)
   const byRankWin = refined.slice().sort(byRank)[0], dryWin = refined.slice().sort(byPickDry)[0];
@@ -245,6 +265,9 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
     turned: !!win.turned,
     slid: !!win.slid,
     voted: !!win.voted,
+    // found beside a neighbouring sheet (and which), and a suggestion only when it isn't acceptable
+    neighbour: suggests(win) || (!!win.neighbour && lines(win)),
+    neighbourOf: win.neighbour ? win.neighbourOf : undefined,
     preferred: win !== byRankWin,
     water: win.water,
     // water changed the pick (for checking every such case)
@@ -372,4 +395,107 @@ async function contrastBatch(gpu, sheet, Ts) {
     out.push(frac[0] - (rest[3] + rest[4]) / 2);
   }
   return out;
+}
+
+// The neighbour vote. Each anchor (a sheet placed beyond doubt: Collab.Neighbours) lends its
+// rotation, give or take a paper turn of 90 degrees and 3 degrees either way, and its scale (+-3 %).
+// The names vote for positions as in gridVote; a position counts only beside that anchor (its
+// footprint within 40 m, overlapping it by at most 0.3) and off the other placed sheets (overlap
+// <= 0.35: Sanborn sheets draw some blank blocks beyond their own). Never a half turn from the
+// anchor: on Salem 1895 that was the one wrong suggestion it made, against the compass.
+// On Salem 1895 (offline) the candidates include the right placements of canvases 3, 5, 12 and 24.
+const NEIGHBOUR_GRID_FIT = 0.3, NEIGHBOUR_APART = 80, ABUT_M = 40, OVER_ANCHOR = 0.3, OVER_PLACED = 0.35;
+export function neighbourVote(sheet, labs, cu, cv, hitsOf, { anchors, placed = [] }) {
+  const keys = [...new Set(labs.map((l) => l.key))].slice(0, 30);
+  if (keys.length < 2) return [];
+  const bit = new Map(keys.map((k, i) => [k, 1 << i]));
+  const samp = new Map(keys.map((k) => [k, sampleKey(labs.find((l) => l.key === k).segs, 4)]));
+  const popcount = (m) => { let n = 0; while (m) { m &= m - 1; n++; } return n; };
+  const poly = sheet.maskPoly, diag = 2 * sheet.radius;
+  const found = [];
+  for (const A of anchors) {
+    const [ax, ay] = centroid(A.foot);
+    for (const turn of [0, 1, 3])
+      for (let dr = -3; dr <= 3; dr++)
+        for (const sf of [0.97, 1, 1.03]) {
+          const th = A.rot + (turn * Math.PI) / 2 + (dr * Math.PI) / 180, s = A.scale * sf;
+          const votes = new Map();
+          for (const l of labs) {
+            const b = bit.get(l.key);
+            if (!b) continue;
+            const [x0, y0] = fwd([s, th, 0, 0], l.u, l.v), P = samp.get(l.key);
+            for (let i = 0; i < P.length; i += 2) {
+              const k = Math.round((P[i] - x0) / VOTE_BIN) * 100003 + Math.round((P[i + 1] - y0) / VOTE_BIN);
+              votes.set(k, (votes.get(k) || 0) | b);
+            }
+          }
+          for (const [k, m] of votes) {
+            if (popcount(m) < 2) continue;
+            const by = ((k % 100003) + 100003 + 50001) % 100003 - 50001, bx = Math.round((k - by) / 100003);
+            const T = [s, th, bx * VOTE_BIN, by * VOTE_BIN], w = fwd(T, cu, cv);
+            // beside the anchor at all (its centre within a sheet and a bit of this one's)
+            if (Math.hypot(w[0] - ax, w[1] - ay) > 1.2 * s * diag) continue;
+            const hits = hitsOf(T);
+            if (hits < 2) continue;
+            const F = poly.map(([u, v]) => fwd(T, u, v));
+            if (overlapShare(F, A.foot) > OVER_ANCHOR || (overlapShare(F, A.foot) === 0 && polyGap(F, A.foot) > ABUT_M)) continue;
+            let over = 0;
+            for (const o of placed) if ((over = Math.max(over, overlapShare(F, o.foot))) > OVER_PLACED) break;
+            if (over > OVER_PLACED) continue;
+            found.push({ T, hits, w, over, neighbourOf: A.canvas });
+          }
+        }
+  }
+  // most names first, then the least on top of the placed sheets
+  found.sort((a, b) => b.hits - a.hits || a.over - b.over);
+  const out = [];
+  const turnDeg = (a, b) => Math.abs(((((a - b) * 180) / Math.PI + 540) % 360) - 180);
+  for (const c of found) {
+    // (positions a ladder along one street apart are one: the corridor refinement moves +-40 m)
+    if (out.some((o) => Math.hypot(o.w[0] - c.w[0], o.w[1] - c.w[1]) < NEIGHBOUR_APART && turnDeg(o.T[1], c.T[1]) < 4)) continue;
+    out.push({ ...c, good: -Infinity, bad: 0, neighbour: true });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+const centroid = (P) => [P.reduce((a, p) => a + p[0], 0) / P.length, P.reduce((a, p) => a + p[1], 0) / P.length];
+function inPoly(x, y, P) {
+  let c = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+    const [xi, yi] = P[i], [xj, yj] = P[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+const area = (P) => { let a = 0; for (let i = 0, j = P.length - 1; i < P.length; j = i++) a += P[j][0] * P[i][1] - P[i][0] * P[j][1]; return Math.abs(a / 2); };
+// how much of the smaller of two footprints lies in the other (sampled on a 16 x 16 grid)
+export function overlapShare(P, Q, n = 16) {
+  const [a, b] = area(P) <= area(Q) ? [P, Q] : [Q, P];
+  const xs = a.map((p) => p[0]), ys = a.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  // footprints whose boxes don't meet don't overlap
+  const bx = b.map((p) => p[0]), byy = b.map((p) => p[1]);
+  if (x1 < Math.min(...bx) || x0 > Math.max(...bx) || y1 < Math.min(...byy) || y0 > Math.max(...byy)) return 0;
+  let tot = 0, hit = 0;
+  for (let i = 0; i < n; i++)
+    for (let j = 0; j < n; j++) {
+      const x = x0 + ((i + 0.5) * (x1 - x0)) / n, y = y0 + ((j + 0.5) * (y1 - y0)) / n;
+      if (!inPoly(x, y, a)) continue;
+      tot++;
+      if (inPoly(x, y, b)) hit++;
+    }
+  return tot ? hit / tot : 0;
+}
+// the gap between two footprints, 0 where they meet
+export function polyGap(P, Q) {
+  if (P.some(([x, y]) => inPoly(x, y, Q)) || Q.some(([x, y]) => inPoly(x, y, P))) return 0;
+  const seg = (px, py, [ax, ay], [bx, by]) => {
+    const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L));
+    return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+  };
+  let m = Infinity;
+  for (const [A, B] of [[P, Q], [Q, P]])
+    for (const [x, y] of A) for (let i = 0; i < B.length; i++) m = Math.min(m, seg(x, y, B[i], B[(i + 1) % B.length]));
+  return m;
 }

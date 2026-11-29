@@ -319,6 +319,60 @@ defmodule DpulCollections.Georef.QueueTest do
     assert Repo.get!(Atlas, atlas.id).renames == %{}
   end
 
+  test "a sheet placed beyond doubt sends its unplaced neighbours round again, with it", %{
+    atlas: atlas
+  } do
+    anchor = Map.merge(@part, %{"contrast" => 0.5, "grid" => %{"delta" => 1}})
+    a = Queue.claim("tab-1", nil)
+    b = Queue.claim("tab-1", nil)
+    :ok = Queue.complete(a.id, "tab-1", nil, %{"parts" => [anchor]})
+
+    :ok =
+      Queue.complete(b.id, "tab-1", nil, %{"parts" => [%{@part | "status" => "unsure"}]})
+
+    again = Queue.claim("tab-1", nil)
+    assert again.canvas_index == 1 and again.round == 2
+    # no renames were learned, so the atlas keeps none
+    assert again.renames == %{}
+
+    assert %{anchors: [%{canvas: 0, rot: +0.0, scale: 0.04, foot: foot}], placed: [%{canvas: 0}]} =
+             again.neighbours
+
+    assert foot == [[1, 2], [41, 2], [41, -30], [1, -30]]
+
+    # a later round placing no more parts still shows, when it suggests a placement beside a neighbour
+    suggestion = Map.merge(@part, %{"status" => "unsure", "neighbour" => true})
+    :ok = Queue.complete(again.id, "tab-1", nil, %{"parts" => [suggestion]})
+    assert [_, %{"neighbour" => true}] = Queue.parts(Repo.get!(Atlas, atlas.id))
+  end
+
+  test "an atlas's second pass goes before the atlases queued after it", %{atlas: atlas} do
+    later = Repo.insert!(%{atlas | id: "00000000-0000-0000-0000-0000000000ab"})
+    Repo.insert!(%Job{atlas_id: later.id, canvas_index: 0})
+    a = Queue.claim("tab-1", nil)
+    b = Queue.claim("tab-1", nil)
+    assert {a.atlas.id, b.atlas.id} == {atlas.id, atlas.id}
+    anchor = Map.merge(@part, %{"contrast" => 0.5, "grid" => %{"delta" => 1}})
+    :ok = Queue.complete(a.id, "tab-1", nil, %{"parts" => [anchor]})
+    :ok = Queue.complete(b.id, "tab-1", nil, %{"parts" => [%{@part | "status" => "unsure"}]})
+
+    again = Queue.claim("tab-1", nil)
+    assert again.atlas.id == atlas.id and again.round == 2
+    assert Queue.claim("tab-1", nil).atlas.id == later.id
+  end
+
+  test "only a placement beyond doubt is an anchor" do
+    alias DpulCollections.Georef.Collab.Neighbours
+    anchor = Map.merge(@part, %{"contrast" => 0.5, "grid" => %{"delta" => -2}})
+    assert Neighbours.anchor?(anchor)
+    refute Neighbours.anchor?(%{anchor | "contrast" => 0.29})
+    refute Neighbours.anchor?(%{anchor | "label_hits" => 3})
+    refute Neighbours.anchor?(%{anchor | "grid" => %{"delta" => 3}})
+    refute Neighbours.anchor?(Map.delete(anchor, "grid"))
+    refute Neighbours.anchor?(%{anchor | "status" => "unsure"})
+    refute Neighbours.anchor?(nil)
+  end
+
   test "a later round with nothing earlier to beat counts", %{atlas: atlas} do
     user = user_fixture()
     Repo.insert!(%Job{atlas_id: atlas.id, canvas_index: 0, round: 2, status: "queued"})

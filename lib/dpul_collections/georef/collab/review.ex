@@ -137,6 +137,7 @@ defmodule DpulCollections.Georef.Collab.Review do
 
   defp tier(%{"transform" => t} = c) when is_map(t) do
     hits = "#{c["label_hits"] || 0} of #{names(c)} street names fit"
+    hits = if c["neighbour"] == true, do: hits <> " beside a neighbouring sheet", else: hits
 
     if lines_up?(c),
       do: {1, hits <> " and the streets line up"},

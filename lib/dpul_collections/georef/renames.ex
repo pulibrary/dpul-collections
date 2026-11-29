@@ -13,6 +13,10 @@ defmodule DpulCollections.Georef.Renames do
 
   @min_obs 2
   @min_agreement 0.75
+  # a street's printed width ("99 Ft. Wide.", "WINTER 99 FEET WIDE") sits on its street as well as
+  # the name does, and is never a name (Salem 1895 learned "99 ft wide" for Chemeketa: in round 2
+  # every such note became Chemeketa, and placed sheet 23 wrong)
+  @width_note ~r/\d.*\b(ft|feet|fect|wide)\b/i
 
   @doc "%{printed key => modern key} from observations: >= #{@min_obs} agreeing, >= #{@min_agreement} of them."
   def table(observations) do
@@ -21,9 +25,10 @@ defmodule DpulCollections.Georef.Renames do
     |> Enum.flat_map(fn {printed, moderns} ->
       {modern, n} = moderns |> Enum.frequencies() |> Enum.max_by(&elem(&1, 1))
 
-      if n >= @min_obs and n / length(moderns) >= @min_agreement and modern != printed,
-        do: [{printed, modern}],
-        else: []
+      if n >= @min_obs and n / length(moderns) >= @min_agreement and modern != printed and
+           not Regex.match?(@width_note, printed),
+         do: [{printed, modern}],
+         else: []
     end)
     |> Map.new()
   end

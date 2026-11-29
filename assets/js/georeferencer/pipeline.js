@@ -275,8 +275,13 @@ export async function processCanvas(job, onStep = () => {}) {
       try {
         const needed = Math.max(3, Math.ceil(0.25 * partLabels.length));
         const gate = (r) => !r.error && r.hits >= needed && crossingStreets(r.T, labs) && scaleOk(r.T[0], ft, r.hits);
+        // the atlas-level round's neighbours: the other sheets
+        const neighbours = job.neighbours && {
+          anchors: job.neighbours.anchors.filter((a) => a.canvas !== job.canvas_index),
+          placed: job.neighbours.placed.filter((a) => a.canvas !== job.canvas_index),
+        };
         const seedTs = junctionPlacements(partLabels.filter((l) => town.targets[l.key]), town.crossings, c.width, c.height, range);
-        let r = await findPlacement(gpu, sheet, labs, range, undefined, { seedTs, pts: town.pts, water: town.water, gate });
+        let r = await findPlacement(gpu, sheet, labs, range, undefined, { seedTs, pts: town.pts, water: town.water, gate, neighbours });
         // the key-map exception: an overview under the sheet's scale statement
         if (!gate(r) && ft && labs.length >= 8) {
           const k = await findPlacement(gpu, sheet, labs, keyMapScale(ft), undefined, { seedTs: junctionPlacements(partLabels.filter((l) => town.targets[l.key]), town.crossings, c.width, c.height, keyMapScale(ft)) });
@@ -292,7 +297,7 @@ export async function processCanvas(job, onStep = () => {}) {
           const ok = gate(r) && (r.keyMap || (r.contrast >= CONTRAST_OK && !r.grid?.bad));
           Object.assign(res, {
             status: ok ? "ok" : "unsure", transform: toAB(r.T), label_hits: r.hits, needed, rival_hits: r.rivalHits,
-            contrast: r.contrast, grid: r.grid, turned: r.turned, slid: r.slid, voted: r.voted, preferred: r.preferred, water: r.water, water_picked: r.waterPicked, corridor: r.corridor, scale_m_per_px: r.T[0], candidates: r.nCand, key_map: !!r.keyMap,
+            contrast: r.contrast, grid: r.grid, turned: r.turned, slid: r.slid, voted: r.voted, neighbour: r.neighbour, neighbour_of: r.neighbourOf, preferred: r.preferred, water: r.water, water_picked: r.waterPicked, corridor: r.corridor, scale_m_per_px: r.T[0], candidates: r.nCand, key_map: !!r.keyMap,
           });
           if (r.keyMap) res.mask = keyMapMask(r.T, labs, mask);
           onStep(`placed part ${p + 1} of ${parts.length}`, { fit: { part: p + 1, mask: res.mask, transform: res.transform, status: res.status, key_map: res.key_map } });

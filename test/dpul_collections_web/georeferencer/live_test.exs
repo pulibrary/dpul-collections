@@ -103,6 +103,29 @@ defmodule DpulCollectionsWeb.Georeferencer.LiveTest do
     assert input.auto == @t and input.auto_status == "guess"
   end
 
+  test "a placement suggested beside a neighbouring sheet says so", %{conn: _} do
+    a = Queue.claim("tab-1", nil)
+
+    :ok =
+      Queue.complete(a.id, "tab-1", nil, %{
+        "parts" => [
+          %{
+            "part" => 1,
+            "status" => "unsure",
+            "neighbour" => true,
+            "mask" => @mask,
+            "transform" => @t,
+            "label_hits" => 2,
+            "contrast" => 0.4,
+            "labels" => labels(~w(a b c d e f g))
+          }
+        ]
+      })
+
+    assert [%{tier: 1, why: why}] = Review.items()
+    assert why == "2 of 7 street names fit beside a neighbouring sheet and the streets line up"
+  end
+
   test "a guess whose printed streets don't line up ranks with the unplaced", %{conn: _} do
     a = Queue.claim("tab-1", nil)
 
@@ -124,6 +147,7 @@ defmodule DpulCollectionsWeb.Georeferencer.LiveTest do
 
     assert [%{tier: 3, why: why}] = Review.items()
     assert why =~ "don't line up"
+    refute why =~ "neighbouring"
     input = Collab.sheet_input(Collab.atlas("00000000-0000-0000-0000-0000000000bb"), 0)
     assert input.auto == @t and input.auto_status == "doubtful"
   end

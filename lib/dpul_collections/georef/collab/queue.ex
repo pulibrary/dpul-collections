@@ -12,7 +12,7 @@ defmodule DpulCollections.Georef.Collab.Queue do
   alias DpulCollections.Georef
   alias DpulCollections.Georef.{Geometry, Manifest, Osm}
   alias DpulCollections.Georef.Collab
-  alias DpulCollections.Georef.Collab.{Atlas, Job, Review}
+  alias DpulCollections.Georef.Collab.{Atlas, Job, Neighbours, Review}
 
   @stale_seconds 600
   @max_attempts 3
@@ -97,7 +97,9 @@ defmodule DpulCollections.Georef.Collab.Queue do
 
   @doc """
   Hand the oldest waiting job (or one whose claim went stale) to a worker.
-  Returns the job with everything the browser needs, or nil.
+  Returns the job with everything the browser needs, or nil. A later round
+  takes its atlas's place in the queue (`maybe_rename_round`), so an atlas is
+  finished, second pass and all, before the atlases queued after it.
   """
   def claim(worker, user) do
     stale = DateTime.add(DateTime.utc_now(), -@stale_seconds, :second)
@@ -110,7 +112,7 @@ defmodule DpulCollections.Georef.Collab.Queue do
             where:
               (j.status == "queued" or (j.status == "claimed" and j.claimed_at < ^stale)) and
                 j.attempts < @max_attempts,
-            order_by: [asc: j.round, asc: j.inserted_at, asc: j.canvas_index],
+            order_by: [asc: j.inserted_at, asc: j.round, asc: j.canvas_index],
             limit: 1,
             lock: "FOR UPDATE SKIP LOCKED"
         )
@@ -153,7 +155,9 @@ defmodule DpulCollections.Georef.Collab.Queue do
       exclude_keys: atlas.exclude_keys,
       round: job.round,
       scan_dpi: Atlas.scan_dpi(atlas),
-      renames: if(job.round > 1, do: atlas.renames || %{}, else: %{})
+      renames: if(job.round > 1, do: atlas.renames || %{}, else: %{}),
+      # the atlas-level round: the sheets placed beyond doubt, and every placed footprint
+      neighbours: if(job.round > 1, do: Neighbours.for_atlas(atlas.id))
     }
   end
 
@@ -207,6 +211,9 @@ defmodule DpulCollections.Georef.Collab.Queue do
     end
   end
 
+  defp suggests?(job),
+    do: Enum.any?((job.result || %{})["parts"] || [], &(&1["neighbour"] == true))
+
   defp fitted(parts), do: Enum.count(checked(parts), &(&1["status"] == "ok"))
 
   @doc """
@@ -242,8 +249,10 @@ defmodule DpulCollections.Georef.Collab.Queue do
 
   @doc """
   Once every round-1 job of an atlas is finished: street renames learned from
-  the fitted sheets (the browsers' `votes`, `Georef.Renames` rules), and if
-  there are any, the canvases with an unplaced part go round again with them.
+  the fitted sheets (the browsers' `votes`, `Georef.Renames` rules). If there
+  are any, or the atlas has sheets placed beyond doubt (`Neighbours`, whose
+  rotation and scale the sheets beside them share), the canvases with an
+  unplaced part go round again with them.
   """
   def maybe_rename_round(atlas_id) do
     jobs = Repo.all(from j in Job, where: j.atlas_id == ^atlas_id)
@@ -265,9 +274,21 @@ defmodule DpulCollections.Georef.Collab.Queue do
             Enum.any?(checked((j.result || %{})["parts"]), &(&1["status"] != "ok")),
             do: j.canvas_index
 
-      if table != %{} and again != [] do
-        Repo.get!(Atlas, atlas_id) |> Ecto.Changeset.change(renames: table) |> Repo.update!()
+      anchors? =
+        Enum.any?(
+          round1,
+          &(&1.status == "done" and
+              Enum.any?(checked((&1.result || %{})["parts"]), fn p -> Neighbours.anchor?(p) end))
+        )
+
+      if (table != %{} or anchors?) and again != [] do
+        if table != %{},
+          do:
+            Repo.get!(Atlas, atlas_id) |> Ecto.Changeset.change(renames: table) |> Repo.update!()
+
         now = DateTime.utc_now()
+        # the atlas's place in the queue: its second pass goes next, not after every other atlas
+        place = round1 |> Enum.map(& &1.inserted_at) |> Enum.min(DateTime)
 
         Repo.insert_all(
           Job,
@@ -280,7 +301,7 @@ defmodule DpulCollections.Georef.Collab.Queue do
               round: 2,
               status: "queued",
               attempts: 0,
-              inserted_at: now,
+              inserted_at: place,
               updated_at: now
             }
           ),
@@ -426,7 +447,12 @@ defmodule DpulCollections.Georef.Collab.Queue do
       |> Map.new(fn {i, js} ->
         {i,
          Enum.reduce(js, fn j, best ->
-           if fitted(j.result["parts"]) > fitted(best.result["parts"]), do: j, else: best
+           # a later round that places no more parts still shows when it suggests a placement
+           # beside a neighbour (for a person to confirm)
+           if fitted(j.result["parts"]) > fitted(best.result["parts"]) or
+                (fitted(j.result["parts"]) == fitted(best.result["parts"]) and suggests?(j)),
+              do: j,
+              else: best
          end)}
       end)
 
@@ -506,6 +532,8 @@ defmodule DpulCollections.Georef.Collab.Queue do
             "corridor" => p["corridor"],
             "reason" => p["reason"],
             "key_map" => p["key_map"],
+            # placed beside a neighbouring sheet, for a person to confirm (Neighbours)
+            "neighbour" => p["neighbour"],
             "printed_scale_ft" => p["printed_scale_ft"],
             "scale_m_per_px" => p["scale_m_per_px"]
           })

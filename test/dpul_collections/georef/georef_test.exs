@@ -122,6 +122,9 @@ defmodule DpulCollections.GeorefTest do
       assert Renames.table(votes) == %{"main" => "kings highway"}
       # split votes stay out
       assert Renames.table([{"main", "a"}, {"main", "b"}, {"main", "a"}]) == %{}
+      # a printed street width sits on its street too, but is no name
+      assert Renames.table([{"99 ft wide", "chemeketa"}, {"99 ft wide", "chemeketa"}]) == %{}
+      assert Renames.table([{"4th", "fourth"}, {"4th", "fourth"}]) == %{"4th" => "fourth"}
     end
 
     test "an alias gets the street's segments and crossings" do
