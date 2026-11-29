@@ -125,7 +125,7 @@ defmodule DpulCollections.MixProject do
       {:opentelemetry_ecto, "~> 1.2"},
       {:opentelemetry_req, "~> 1.0"},
       # Lock this because Sibyl requires an old version but doesn't use it.
-      {:opentelemetry_process_propagator, "~> 0.3", override: true}
+      {:opentelemetry_process_propagator, "~> 0.4", override: true}
     ]
   end
 
