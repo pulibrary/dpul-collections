@@ -101,6 +101,25 @@ defmodule DpulCollections.Georef.QueueTest do
     assert [%{part: 2}] = Collab.list_for_user(user)
   end
 
+  test "a job queued again to rerun shows its last result until it's redone" do
+    job = Queue.claim("tab-1", nil)
+    :ok = Queue.complete(job.id, "tab-1", nil, %{"parts" => [@part]})
+    Repo.get!(Job, job.id) |> Ecto.Changeset.change(status: "queued") |> Repo.update!()
+
+    atlas = Repo.get!(Atlas, "00000000-0000-0000-0000-0000000000aa")
+    assert [%{"status" => "ok", "rerun" => true} | _] = Queue.parts(atlas)
+  end
+
+  test "a sheet waiting to run again isn't on the review list" do
+    job = Queue.claim("tab-1", nil)
+    :ok = Queue.complete(job.id, "tab-1", nil, %{"parts" => [%{@part | "status" => "unsure"}]})
+    id = "00000000-0000-0000-0000-0000000000aa"
+    assert [%{index: 0}] = DpulCollections.Georef.Collab.Review.atlas_items(id)
+
+    Repo.get!(Job, job.id) |> Ecto.Changeset.change(status: "queued") |> Repo.update!()
+    assert DpulCollections.Georef.Collab.Review.atlas_items(id) == []
+  end
+
   test "a failed job goes back in the queue, then gives up after three tries" do
     for _ <- 1..3 do
       job = Queue.claim("tab-1", nil)

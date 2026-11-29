@@ -471,7 +471,10 @@ defmodule DpulCollections.Georef.Collab.Queue do
   def parts(%Atlas{} = a) do
     jobs =
       Repo.all(
-        from j in Job, where: j.atlas_id == ^a.id and j.status == "done", order_by: j.round
+        # a job queued again (to rerun on newer code) shows its last result until it's redone
+        from j in Job,
+          where: j.atlas_id == ^a.id and (j.status == "done" or not is_nil(j.result)),
+          order_by: j.round
       )
       |> Enum.group_by(& &1.canvas_index)
       |> Map.new(fn {i, js} ->
@@ -544,7 +547,7 @@ defmodule DpulCollections.Georef.Collab.Queue do
     full = [[0, 0], [c["width"], 0], [c["width"], c["height"]], [0, c["height"]]]
 
     case job do
-      %Job{status: "done", result: %{"parts" => [_ | _] = ps}} ->
+      %Job{result: %{"parts" => [_ | _] = ps}} ->
         for p <- checked(ps) do
           Map.merge(base, %{
             "label" =>
@@ -565,7 +568,9 @@ defmodule DpulCollections.Georef.Collab.Queue do
             # placed beside a neighbouring sheet, for a person to confirm (Neighbours)
             "neighbour" => p["neighbour"],
             "printed_scale_ft" => p["printed_scale_ft"],
-            "scale_m_per_px" => p["scale_m_per_px"]
+            "scale_m_per_px" => p["scale_m_per_px"],
+            # an earlier result, the sheet queued to run again: kept off the review list
+            "rerun" => job.status != "done"
           })
         end
 

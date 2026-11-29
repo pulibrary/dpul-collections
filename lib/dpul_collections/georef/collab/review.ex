@@ -110,6 +110,8 @@ defmodule DpulCollections.Georef.Collab.Review do
 
     for {c, i} <- Enum.with_index(parts),
         c["status"] == "failed",
+        # a sheet waiting to run again may yet place itself
+        c["rerun"] != true,
         not decided?(latest[{c["id"], c["part"]}]) do
       {tier, why} = tier(c)
 

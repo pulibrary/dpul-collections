@@ -68,7 +68,8 @@ defmodule DpulCollections.Georef.Collab.Vocabulary do
     from(j in Job,
       join: a in Atlas,
       on: a.id == j.atlas_id,
-      where: j.status == "done" and fragment("cardinality(?) > 0", a.exclude_keys),
+      # any job with a result: one queued again to rerun still counts
+      where: not is_nil(j.result) and fragment("cardinality(?) > 0", a.exclude_keys),
       distinct: true,
       select:
         {fragment("?[1]", a.exclude_keys),

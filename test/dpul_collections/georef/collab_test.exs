@@ -230,6 +230,17 @@ defmodule DpulCollections.Georef.CollabTest do
       })
 
     assert Collab.part_state(guess, Collab.latest_by_part(@atlas["id"])) == :by_person
+
+    # a browser placing it again later doesn't undo the person's placement
+    {:ok, _} =
+      Collab.save(user, @three, 2, %{
+        "verdict" => "placed",
+        "method" => "auto",
+        "transform" => t,
+        "compute" => timings
+      })
+
+    assert Collab.part_state(guess, Collab.latest_by_part(@atlas["id"])) == :by_person
     assert Collab.counts_by_atlas() == %{@atlas["id"] => 3}
   end
 

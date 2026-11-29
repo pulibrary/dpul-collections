@@ -316,10 +316,15 @@ defmodule DpulCollections.Georef.Collab do
     end
   end
 
-  @doc "Latest contribution per {canvas_id, part} of an atlas."
+  @doc """
+  The contribution that stands per {canvas_id, part} of an atlas: a person's
+  latest, else the latest automatic one. A person always wins: a browser
+  rerunning the sheet later doesn't undo what someone decided.
+  """
   def latest_by_part(atlas_id) do
     Repo.all(from c in Contribution, where: c.atlas_id == ^atlas_id, order_by: c.inserted_at)
-    |> Map.new(&{{&1.canvas_id, &1.part}, &1})
+    |> Enum.group_by(&{&1.canvas_id, &1.part})
+    |> Map.new(fn {k, cs} -> {k, cs |> Enum.reverse() |> Enum.find(List.last(cs), &human?/1)} end)
   end
 
   def counts_by_atlas do

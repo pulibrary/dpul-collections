@@ -253,7 +253,15 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
   // (for attribution: the plain ranking's choice, before the pick's preference)
   const byRankWin = refined.slice().sort(byRank)[0], dryWin = refined.slice().sort(byPickDry)[0];
   refined.sort(byPick);
-  const win = refined[0];
+  const pick = refined[0];
+  // the atlas's scale (the atlas-level round brings its sheets' scales, opts.scales): the pick
+  // refitted at it, kept only when it loses no name and lines up as well
+  let win = pick;
+  if (opts.scales?.length) {
+    const a = await atlasScaleFit(gpu, sheet, pick, all, opts.scales, { hitsOf, gridOf });
+    if (a && a.accepted && lines(a) >= lines(pick))
+      win = { ...a, whits: whits(a.T), water: opts.water ? waterContrast(sheet, opts.water, a.T) : null };
+  }
   const rival = snapped.find((c) => Math.hypot(win.w[0] - c.w[0], win.w[1] - c.w[1]) > 60);
   return {
     T: win.T,
@@ -268,10 +276,12 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
     // found beside a neighbouring sheet (and which), and a suggestion only when it isn't acceptable
     neighbour: suggests(win) || (!!win.neighbour && lines(win)),
     neighbourOf: win.neighbour ? win.neighbourOf : undefined,
-    preferred: win !== byRankWin,
+    preferred: pick !== byRankWin,
     water: win.water,
     // water changed the pick (for checking every such case)
-    waterPicked: win !== dryWin,
+    waterPicked: pick !== dryWin,
+    // refitted at the atlas's scale: {from, to, cluster} (m per pixel)
+    atlasScale: win !== pick ? win.atlasScale : undefined,
     corridor: [win.good, win.bad],
     labels: all.length,
     nCand,
@@ -335,7 +345,7 @@ export function gridVote(sheet, labs, range, cu, cv, hitsOf, passes) {
 
 // Dense search around a placement (+-40 m, +-3 deg, +-1 % scale), keeping every street name that
 // was on its street; best = most modern street length inside printed street corridors (good - bad).
-async function corridorRefine(gpu, sheet, c, labs, { move = 40, mstep = 2, deg = 3, dstep = 0.5, pct = 1 } = {}) {
+export async function corridorRefine(gpu, sheet, c, labs, { move = 40, mstep = 2, deg = 3, dstep = 0.5, pct = 1 } = {}) {
   const [s0, th0] = c.T, [cu, cv] = sheet.centre, w = fwd(c.T, cu, cv);
   const Ts = [];
   for (let p = -pct; p <= pct + 1e-9; p += pct || 1)
@@ -498,4 +508,56 @@ export function polyGap(P, Q) {
   for (const [A, B] of [[P, Q], [Q, P]])
     for (const [x, y] of A) for (let i = 0; i < B.length; i++) m = Math.min(m, seg(x, y, B[i], B[(i + 1) % B.length]));
   return m;
+}
+
+// ---- the atlas's scale ------------------------------------------------------------------------
+// An atlas's sheets share a printed scale and a scan, so their fits share a scale. A part's own
+// scale comes from where two names landed, refined +-1 %, and can be several percent off: New
+// Orleans 1896 sheet 103 was 5 % large by its printed scale bar, 14 m at its corners. The sheets
+// placed beyond doubt (Collab.Neighbours anchors) give the atlas's scale; an atlas can print more
+// than one (key maps and insets at twice the sheet scale), so their scales are clustered.
+
+export const SCALE_CLUSTER = 0.08; // a cluster: within 8 % of its median (log ratio); farther, another printed scale
+const SCALE_MIN = 3; // anchors to a cluster
+// a part within 2 % of its cluster is left as it is: on 117 placed parts (New Orleans 1896, Salem,
+// Belleville, Atlantic City) refits of parts that far off centred the printed streets better on
+// held-out streets in 24 halves to 10 (median 0.7 m) and moved scales toward the printed bars;
+// nearer than 2 % they did no better than chance
+const SCALE_SAME = 0.02;
+const SCALE_TRY = 0.5; // % either side of the cluster's scale the refit searches
+const CONTRAST_SLACK = 0.03, CORRIDOR_SLACK = 0.02;
+const median = (xs) => { const s = xs.slice().sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+/** anchors [{scale}] -> [{s (median m/px), spread (robust sd, fraction), n}], biggest first */
+export function scaleClusters(anchors) {
+  let rest = (anchors || []).map((a) => a.scale).filter((s) => s > 0);
+  const out = [];
+  while (rest.length >= SCALE_MIN) {
+    const m = median(rest), near = (s) => Math.abs(Math.log(s / m)) <= SCALE_CLUSTER, mine = rest.filter(near);
+    if (mine.length < SCALE_MIN) break;
+    const s = median(mine);
+    out.push({ s, spread: 1.4826 * median(mine.map((x) => Math.abs(x / s - 1))), n: mine.length });
+    rest = rest.filter((x) => !near(x));
+  }
+  return out;
+}
+
+/** Placement c ({T, hits, contrast}) refitted at the nearest cluster's scale (the corridor search,
+ *  +-0.5 % of it). null when no cluster is near (another printed scale) or c is at it already;
+ *  else the refit with `accepted`: no name lost, the printed streets line up as well (contrast,
+ *  corridor metres) and the grid holds. */
+export async function atlasScaleFit(gpu, sheet, c, labs, clusters, { hitsOf, gridOf = () => null }) {
+  if (!clusters?.length) return null;
+  const s0 = c.T[0];
+  const k = clusters.reduce((a, b) => (Math.abs(Math.log(b.s / s0)) < Math.abs(Math.log(a.s / s0)) ? b : a));
+  const off = Math.abs(Math.log(s0 / k.s));
+  if (off > SCALE_CLUSTER || off <= SCALE_SAME) return null;
+  // the cluster's scale about the part's centre, then the corridor search around it
+  const [cu, cv] = sheet.centre, w = fwd(c.T, cu, cv), [x0, y0] = fwd([k.s, c.T[1], 0, 0], cu, cv);
+  const r = await corridorRefine(gpu, sheet, { ...c, T: [k.s, c.T[1], w[0] - x0, w[1] - y0], good: -Infinity, bad: 0 }, labs, { pct: SCALE_TRY });
+  const region = { x: w[0], y: w[1], r: sheet.radius * Math.max(s0, k.s) * 1.01 + 70 };
+  const [[g0, b0], [g1, b1]] = await gpu.corridor([c.T, r.T], region);
+  const hits = hitsOf(r.T), con = await contrast(gpu, sheet, r.T), grid = gridOf(r.T);
+  const accepted = hits >= c.hits && con >= c.contrast - CONTRAST_SLACK && g1 - b1 >= g0 - b0 - CORRIDOR_SLACK * g0 && !grid?.bad;
+  return { ...c, T: r.T, w: fwd(r.T, cu, cv), good: r.good, bad: r.bad, hits, contrast: con, grid, accepted, atlasScale: { from: s0, to: r.T[0], cluster: k.s } };
 }
