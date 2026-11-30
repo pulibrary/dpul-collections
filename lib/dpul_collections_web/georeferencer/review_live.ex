@@ -1,6 +1,6 @@
 defmodule DpulCollectionsWeb.Georeferencer.ReviewLive do
   @moduledoc """
-  Placing by hand the parts volunteers' browsers weren't sure about, easiest
+  Placing by hand the parts that need a person (see `Review`), easiest
   first. Saving moves on to the next one.
   """
   use DpulCollectionsWeb, :live_view
@@ -8,6 +8,7 @@ defmodule DpulCollectionsWeb.Georeferencer.ReviewLive do
   alias DpulCollections.Georef.Collab.{Queue, Review}
 
   @tiers %{
+    0 => "Placed, but another spot fits as well: check it",
     1 => "Probably right: check it",
     2 => "Lands on top of another sheet",
     3 => "Place by its street names",
@@ -113,7 +114,7 @@ defmodule DpulCollectionsWeb.Georeferencer.ReviewLive do
         <nav class="lg:w-80 shrink-0 text-sm" aria-label="Sheets to place">
           <h1 class="heading text-xl">Place sheets by hand</h1>
           <p class="pb-2">
-            {length(@items)} parts the computers weren't sure about, easiest first.
+            {length(@items)} parts that need a person, easiest first.
             <.link class="filter-link" navigate={~p"/georeferencer"}>Queue</.link>
           </p>
           <p :if={@items == []} class="py-4">Nothing needs a person right now.</p>

@@ -99,6 +99,53 @@ defmodule DpulCollectionsWeb.Georeferencer.LiveTest do
     assert input.auto == @t and input.auto_status == "guess"
   end
 
+  test "a placed part another spot fits as well comes first, to check", %{conn: _} do
+    finish_both()
+    atlas_id = "00000000-0000-0000-0000-0000000000bb"
+    job = Repo.get_by!(Job, atlas_id: atlas_id, canvas_index: 0)
+
+    placed = fn rival ->
+      %{
+        "parts" => [
+          %{
+            "part" => 1,
+            "status" => "ok",
+            "mask" => @mask,
+            "transform" => @t,
+            "label_hits" => 4,
+            "rival_hits" => rival,
+            "contrast" => 0.3,
+            "corridor" => [800, 200],
+            "labels" => labels(~w(a b c d e))
+          }
+        ]
+      }
+    end
+
+    # a clear lead over the next-best spot: nothing to check
+    Repo.update!(Ecto.Changeset.change(job, result: placed.(2)))
+    assert [%{label: "Sheet 2", tier: 3}] = Review.items()
+
+    Repo.update!(Ecto.Changeset.change(Repo.reload!(job), result: placed.(4)))
+
+    assert [%{label: "Sheet 1", tier: 0, why: why}, %{label: "Sheet 2", tier: 3}] =
+             Review.items()
+
+    assert why == "4 of 5 street names fit, as many as at another spot"
+    assert Collab.sheet_input(Collab.atlas(atlas_id), 0).auto_status == "check"
+
+    # a person says it's right: done
+    {:ok, _} =
+      Collab.save(user_fixture(), Collab.atlas(atlas_id), 0, %{
+        "verdict" => "placed",
+        "method" => "auto",
+        "transform" => @t,
+        "compute" => %{"ms_total" => 5}
+      })
+
+    assert [%{label: "Sheet 2"}] = Review.items()
+  end
+
   test "a placement suggested beside a neighbouring sheet says so", %{conn: _} do
     a = Queue.claim("tab-1", nil)
 

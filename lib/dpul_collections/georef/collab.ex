@@ -105,8 +105,9 @@ defmodule DpulCollections.Georef.Collab do
   defp placed_fit(%{"status" => "ok", "transform" => t}), do: t
   defp placed_fit(_), do: nil
 
-  # "ok" (placed), "guess" (unsure but its streets line up), "doubtful", or nil (no placement)
-  defp auto_status(%{"status" => "ok"}), do: "ok"
+  # "ok" (placed), "check" (placed, but another spot fits as many names), "guess" (unsure but
+  # its streets line up), "doubtful", or nil (no placement)
+  defp auto_status(%{"status" => "ok"} = c), do: if(Review.quick_check?(c), do: "check", else: "ok")
 
   defp auto_status(%{"transform" => t} = c) when is_map(t),
     do: if(Review.lines_up?(c), do: "guess", else: "doubtful")

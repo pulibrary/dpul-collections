@@ -284,10 +284,10 @@ export async function processCanvas(job, onStep = () => {}) {
         const seedTs = junctionPlacements(partLabels.filter((l) => town.targets[l.key]), town.crossings, c.width, c.height, range);
         // the atlas's scales, from the same sheets (search.js atlasScaleFit)
         const scales = neighbours ? scaleClusters(neighbours.anchors) : undefined;
-        let r = await findPlacement(gpu, sheet, labs, range, undefined, { seedTs, pts: town.pts, water: town.water, gate, neighbours, scales });
+        let r = await findPlacement(gpu, sheet, labs, range, undefined, { seedTs, pts: town.pts, water: town.water, gate, neighbours, scales, snapTurn: job.snap_turn });
         // the key-map exception: an overview under the sheet's scale statement
         if (!gate(r) && ft && labs.length >= 8) {
-          const k = await findPlacement(gpu, sheet, labs, keyMapScale(ft), undefined, { seedTs: junctionPlacements(partLabels.filter((l) => town.targets[l.key]), town.crossings, c.width, c.height, keyMapScale(ft)) });
+          const k = await findPlacement(gpu, sheet, labs, keyMapScale(ft), undefined, { seedTs: junctionPlacements(partLabels.filter((l) => town.targets[l.key]), town.crossings, c.width, c.height, keyMapScale(ft)), snapTurn: job.snap_turn });
           if (gate(k)) r = { ...k, keyMap: true };
         }
         if (!r.error) {

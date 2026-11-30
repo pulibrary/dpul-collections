@@ -9,6 +9,8 @@ import * as ocr from "./ocr";
 import { loadTown } from "./pipeline";
 
 
+// snapping keeps the turn (engine.js snap): 5 m of residual per degree
+const SNAP_TURN = 5;
 const BTN = "btn-secondary px-3 py-1 text-sm disabled:opacity-40";
 
 export const Georeferencer = {
@@ -97,6 +99,7 @@ export const Georeferencer = {
       this.autoT = fromAB(input.auto); this.T = this.autoT.slice(); this.method = "auto";
       this.result = {}; this.fitView(); this.rescore();
       this.status({
+        check: "Placed by the computer, but another spot fits as many street names. If the dots are green and the streets line up, save it; otherwise pin two street names.",
         guess: "The computer's guess. If the dots are green and the streets line up, save it; otherwise pin two street names.",
         doubtful: "The computer's guess puts names on streets, but the printed streets don't line up with the modern ones: probably wrong. Pin two street names.",
       }[input.auto_status] || "");
@@ -388,7 +391,7 @@ export const Georeferencer = {
       this.T = [s, th, p.x - (ar * wu - ai * wv), p.y - (ar * wv + ai * wu)];
       // then let every name pull onto its street, if that keeps at least as many on
       const before = labelStatus(this.T, this.labs).filter((l) => l.d <= LABEL_TOL).length;
-      const snapped = snap(this.T, this.labs, { radius: 25, s0: s });
+      const snapped = snap(this.T, this.labs, { radius: 25, s0: s, turnWeight: SNAP_TURN });
       if (snapped && labelStatus(snapped, this.labs).filter((l) => l.d <= LABEL_TOL).length >= before) this.T = snapped;
     }
     this.picked = null;
@@ -423,7 +426,7 @@ export const Georeferencer = {
     q("find").onclick = () => this.gpu && this.find();
     q("snap").onclick = () => {
       if (!this.labs) return;
-      const T = snap(this.T, this.labs, { radius: 25, s0: this.T[0] });
+      const T = snap(this.T, this.labs, { radius: 25, s0: this.T[0], turnWeight: SNAP_TURN });
       if (T) { this.T = T; this.moved(); } else this.status("Not enough street names near their streets to snap from here.");
     };
     q("rotl").onclick = () => this.rotateBy((Math.PI / 180));

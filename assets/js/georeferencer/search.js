@@ -114,7 +114,7 @@ export async function findPlacement(gpu, sheet, labs, range, onStep = () => {}, 
   for (const T0 of distinct) {
     // labels-only fit: matching radius tightened in steps, (almost) no scale prior
     let T = T0;
-    for (const radius of [20, 12, 8]) T = snap(T, all, { radius, s0: T0[0], priorWeight: 5 }) || T;
+    for (const radius of [20, 12, 8]) T = snap(T, all, { radius, s0: T0[0], priorWeight: 5, th0: T0[1], turnWeight: opts.snapTurn || 0 }) || T;
     // with few names on few directions the fit can slide along the streets: never lose a name
     if (hitsOf(T) < hitsOf(T0)) T = T0;
     const ok = T[0] >= range.smin * 0.95 && T[0] <= range.smax * 1.05;

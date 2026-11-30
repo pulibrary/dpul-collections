@@ -137,9 +137,15 @@ it OCR; OCR results are cached in IndexedDB:
 ## Placing by hand (`/georeferencer/review`, `Collab.Review`)
 
 Parts the browsers didn't place confidently (unsure, colliding with another
-sheet, or unplaced), minus those a person already decided (`Collab.human?`),
-easiest first:
+sheet, or unplaced), and placed parts worth a glance, minus those a person
+already decided (`Collab.human?`), easiest first:
 
+0. placed parts where another spot fit as many names (`rival_hits >=
+   label_hits`, `Review.quick_check?`), least convincing first; they stay on
+   the map until a person says otherwise. Against oldinsurancemaps.net's human
+   fits of six Louisiana atlases (158 placed parts) this marked 52 and caught
+   all 8 that were over 25 m off; no other check tried (corridors, name counts,
+   both together) caught them all without marking as many;
 1. a guess whose printed streets line up with the modern ones (corridor
    contrast >= 0.1, `Review.lines_up?`), ordered by contrast, then names and
    their lead over the next-best spot. Every confident fit so far scored
@@ -154,7 +160,10 @@ The editor draws OpenStreetMap tiles under the sheet, names along the modern
 street lines, and opens on the computer's guess. Picking a street name
 highlights its modern street; clicking on it pins the name there. One pin
 moves the sheet, two solve scale and rotation too (then a snap pulls the other
-names on if it keeps as many). Arrow keys nudge, `<` `>` turn, `-` `+` resize,
+names on if it keeps as many). Snapping (that, and "Snap to labels") holds the
+turn, 5 m of residual per degree: a few names hardly fix it, and a free snap
+turned good placements a median 1.75° against oldinsurancemaps.net's human
+fits (the corridor search behind "Find it again" keeps it). Arrow keys nudge, `<` `>` turn, `-` `+` resize,
 holding Space shows the map through the sheet. Saving moves on to the next
 part and puts the placement on everyone's map.
 

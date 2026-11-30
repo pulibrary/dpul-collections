@@ -221,9 +221,16 @@ export function labelStatus(T, labs) {
 }
 
 /** labels-only least squares: each label within `radius` m of its
- *  street is pulled onto its nearest segment; weak prior keeps the scale near s0. */
-export function snap(T, labs, { radius = 25, iters = 8, s0 = T[0], priorWeight = 40 } = {}) {
+ *  street is pulled onto its nearest segment; weak prior keeps the scale near s0. `turnWeight`
+ *  (m of residual per degree) keeps the turn near th0: a name only pins the sheet across its own
+ *  street, so a few names close together hardly fix the turn, and pulling them onto modern
+ *  centrelines a few metres off the printed ones turned good placements. Against
+ *  oldinsurancemaps.net's human fits of 151 Louisiana parts, snapping from the computer's fit
+ *  turned it a median 1.75 deg (90th percentile 10) with no prior; at 5 m per degree it kept the
+ *  turn and cut the median error from 4.8 to 4.0 m. */
+export function snap(T, labs, { radius = 25, iters = 8, s0 = T[0], priorWeight = 40, th0 = T[1], turnWeight = 0 } = {}) {
   let [s, th, tx, ty] = T;
+  const turnW = (turnWeight * 180) / Math.PI;
   for (let it = 0; it < iters; it++) {
     const rows = [];
     for (const l of labs) {
@@ -236,6 +243,7 @@ export function snap(T, labs, { radius = 25, iters = 8, s0 = T[0], priorWeight =
     if (rows.length < 2) return null;
     // prior: log scale toward s0 (priorWeight m of residual per unit of log scale)
     rows.push([priorWeight, 0, 0, 0, -priorWeight * Math.log(s / s0)]);
+    if (turnW) rows.push([0, turnW, 0, 0, -turnW * (th - th0)]);
     if (rows.length < 5) rows.push([0, 0, 0, 0, 0]);
     const A = Array.from({ length: 4 }, () => new Float64Array(5));
     for (const r of rows) for (let i = 0; i < 4; i++) { for (let j = 0; j < 4; j++) A[i][j] += r[i] * r[j]; A[i][4] += r[i] * r[4]; }

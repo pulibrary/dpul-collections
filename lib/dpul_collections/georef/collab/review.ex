@@ -1,9 +1,10 @@
 defmodule DpulCollections.Georef.Collab.Review do
   @moduledoc """
-  The parts volunteers' browsers couldn't place with confidence, for a person
-  to place, easiest first: a guess whose printed streets line up with the
-  modern ones, then a guess that collides with another sheet, then parts with
-  street names but no believable guess, then parts with almost nothing to go on.
+  The parts that need a person, easiest first: placed parts to check (another
+  spot fits as many street names, `quick_check?/1`), then the parts volunteers'
+  browsers couldn't place with confidence: a guess whose printed streets line
+  up with the modern ones, a guess that collides with another sheet, parts with
+  street names but no believable guess, and parts with almost nothing to go on.
   """
   import Ecto.Query
   alias DpulCollections.Repo
@@ -109,7 +110,7 @@ defmodule DpulCollections.Georef.Collab.Review do
     share = if parts == [], do: 0, else: placed / length(parts)
 
     for {c, i} <- Enum.with_index(parts),
-        c["status"] == "failed",
+        c["status"] == "failed" or quick_check?(c),
         # a sheet waiting to run again may yet place itself
         c["rerun"] != true,
         not decided?(latest[{c["id"], c["part"]}]) do
@@ -135,6 +136,9 @@ defmodule DpulCollections.Georef.Collab.Review do
 
   defp names(c), do: c["labels"] |> Enum.map(& &1["key"]) |> Enum.uniq() |> length()
 
+  defp tier(%{"status" => "ok"} = c),
+    do: {0, "#{c["label_hits"]} of #{names(c)} street names fit, as many as at another spot"}
+
   defp tier(%{"conflict" => true}), do: {2, "lands on top of another sheet"}
 
   defp tier(%{"transform" => t} = c) when is_map(t) do
@@ -155,6 +159,19 @@ defmodule DpulCollections.Georef.Collab.Review do
   end
 
   @doc """
+  A placed part a person should glance at: the next-best spot the browser found
+  put as many names on their streets (`rival_hits >= label_hits`). On six
+  Louisiana atlases checked against oldinsurancemaps.net's human fits (158
+  placed parts) this caught all 8 that were over 25 m off, while marking 52;
+  the placement still shows until a person says otherwise.
+  """
+  def quick_check?(%{"status" => "ok", "label_hits" => h, "rival_hits" => r})
+      when is_integer(h) and is_integer(r),
+      do: r >= h
+
+  def quick_check?(_), do: false
+
+  @doc """
   Whether the printed streets of a guess line up with the modern ones: its
   corridor contrast (how much better the modern streets fall in the printed
   street corridors here than at nearby placements). Every confident fit so far
@@ -169,6 +186,12 @@ defmodule DpulCollections.Georef.Collab.Review do
   # higher is easier: within a tier, how well the printed streets line up first
   # (a guess that lines up is quick to confirm), then names agreeing and their
   # lead over the next-best spot; atlases mostly placed already break ties
+  # placed parts to check: the least convincing first (the likeliest to be wrong)
+  defp ease(0, c, share) do
+    lines = 300 * (c["contrast"] || 0) + 100 * in_corridors(c)
+    5000 + max(900 - lines, 0) + 50 * share
+  end
+
   defp ease(tier, c, share) do
     hits = c["label_hits"] || 0
     lead = hits - (c["rival_hits"] || 0)
