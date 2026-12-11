@@ -2,7 +2,7 @@ version: 2.1
 
 description: Common jobs for testing and building phoenix applications
 orbs:
-  node: circleci/node@7.2.1
+  node: circleci/node@7.3.0
 executors:
   builder:
     parameters:
@@ -92,7 +92,7 @@ commands:
           condition: << parameters.include-assets >>
           steps:
             - node/install:
-                node-version: '26.13.1'
+                node-version: '26.15.0'
             - run:
                 name: Install elixir deps
                 command: mix assets.setup
