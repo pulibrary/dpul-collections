@@ -1,0 +1,16 @@
+version: 2
+updates:
+  # Elixir dependencies
+  - package-ecosystem: "mix"
+    directory: "/"
+    # this key is required
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+
+  # JavaScript dependencies
+  - package-ecosystem: "npm"
+    directory: "/assets"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
